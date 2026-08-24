@@ -1,6 +1,7 @@
 /target
 /dist
 /.dioxus
+.idea/
 *.pdb
 *.exe
 Thumbs.db
