@@ -1,0 +1,37 @@
+[package]
+name = "markdown-editor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Markdown Editor – Desktop-App von BirdSeed Software"
+authors = ["Thomas Wimmer"]
+license = "MIT"
+repository = "https://github.com/birdseed-software/markdown-editor"
+build = "build.rs"
+
+[dependencies]
+ammonia = "4"
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dioxus = { version = "0.7", features = ["desktop"] }
+directories = "6"
+htmd = "0.5"
+ignore = "0.4"
+mime_guess = "2"
+open = "5"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html", "simd"] }
+regex = "1"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"

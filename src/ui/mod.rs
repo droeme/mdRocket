@@ -1,0 +1,9 @@
+pub mod activity_bar;
+pub mod dialogs;
+pub mod editor;
+pub mod preview;
+pub mod sidebar;
+pub mod statusbar;
+pub mod tabs;
+pub mod toolbar;
+pub mod wysiwyg;

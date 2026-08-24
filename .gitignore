@@ -1,0 +1,8 @@
+/target
+/dist
+/.dioxus
+*.pdb
+*.exe
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,940 @@
+use crate::commands::{apply_format, Command, FormatAction};
+use crate::config::{self};
+use crate::export::html::standalone_html;
+use crate::fs::{self, search::SearchHit, tree::FsNode};
+use crate::i18n::{t, Lang};
+use crate::markdown::html_to_md::html_to_markdown;
+use crate::markdown::outline;
+use crate::markdown::render::{self, word_count};
+use crate::markdown::wrap::{self, byte_to_utf16, utf16_to_byte};
+use crate::state::document::TabId;
+use crate::state::tabs::TabSet;
+use crate::state::workspace::{SidebarMode, ViewMode, Workspace};
+use crate::ui;
+use crate::ui::dialogs::Dialog;
+use dioxus::prelude::*;
+use std::path::{Path, PathBuf};
+
+const APP_CSS: &str = include_str!("../assets/main.css");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingKind {
+    Close(TabId),
+    Quit,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DragMode {
+    None,
+    Sidebar,
+    Split { left: f64, width: f64 },
+}
+
+#[component]
+pub fn App() -> Element {
+    let cfg = use_hook(config::load);
+    let mut config = use_signal(|| cfg.clone());
+    let mut tabs = use_signal(TabSet::default);
+    let mut workspace = use_signal(|| Workspace::from_config(&cfg));
+    let mut editor_text = use_signal(String::new);
+    let mut active_id = use_signal(|| None::<TabId>);
+    let mut dialog = use_signal(|| None::<Dialog>);
+    let mut pending = use_signal(|| None::<PendingKind>);
+    let mut tree = use_signal(Vec::<FsNode>::new);
+    let mut search_hits = use_signal(Vec::<SearchHit>::new);
+    let mut search_query = use_signal(String::new);
+    let mut find_open = use_signal(|| false);
+    let mut find_query = use_signal(String::new);
+    let mut find_idx = use_signal(|| 0usize);
+    let mut cursor = use_signal(|| (1usize, 1usize));
+    let mut wysiwyg_seed = use_signal(String::new);
+    let mut wysiwyg_gen = use_signal(|| 0u32);
+    let mut line_col_tick = use_signal(|| 0u32);
+    let mut menu_open = use_signal(|| None::<&'static str>);
+    let mut drag = use_signal(|| DragMode::None);
+    let mut history = use_signal(Vec::<String>::new);
+    let mut hist_idx = use_signal(|| -1isize);
+    let mut applying_hist = use_signal(|| false);
+
+    use_hook(|| {
+        let mut t = tabs.write();
+        t.ensure_one(crate::i18n::t(cfg.language, "untitled"));
+        if let Some(id) = t.active {
+            active_id.set(Some(id));
+            if let Some(doc) = t.active_doc() {
+                editor_text.set(doc.content.clone());
+            }
+        }
+        if let Some(root) = workspace.read().root.clone() {
+            tree.set(fs::tree::read_dir_nodes(&root));
+        }
+        let initial = editor_text();
+        history.set(vec![initial]);
+        hist_idx.set(0);
+        if !cfg.last_files.is_empty() {
+            for p in &cfg.last_files {
+                if p.is_file() {
+                    if let Ok(text) = fs::io::read_text(p) {
+                        t.open_path(p, text);
+                    }
+                }
+            }
+            if let Some(doc) = t.active_doc() {
+                active_id.set(Some(doc.id));
+                editor_text.set(doc.content.clone());
+            }
+        }
+    });
+
+    use_effect(move || {
+        let text = editor_text();
+        if applying_hist() {
+            applying_hist.set(false);
+            return;
+        }
+        push_history(&mut history, &mut hist_idx, &text);
+    });
+
+    let mut persist = move || {
+        let w = workspace();
+        let tset = tabs();
+        let mut c = config();
+        c.language = config().language;
+        c.theme = config().theme;
+        c.sidebar_visible = w.sidebar_visible;
+        c.sidebar_mode = w.sidebar_mode;
+        c.view_mode = w.view_mode;
+        c.sidebar_width = w.sidebar_width;
+        c.split_ratio = w.split_ratio;
+        c.last_folder = w.root.clone();
+        c.last_files = tset
+            .docs
+            .iter()
+            .filter_map(|d| d.path.clone())
+            .collect();
+        config::save(&c);
+        config.set(c);
+    };
+
+    let mut flush_editor_to_tab = move || {
+        let text = editor_text();
+        tabs.with_mut(|t| {
+            if let Some(d) = t.active_doc_mut() {
+                d.content = text.clone();
+            }
+        });
+    };
+
+    let mut load_tab_into_editor = move |id: TabId| {
+        tabs.with(|t| {
+            if let Some(d) = t.docs.iter().find(|d| d.id == id) {
+                editor_text.set(d.content.clone());
+                active_id.set(Some(id));
+            }
+        });
+    };
+
+    let mut do_save = move |save_as: bool| -> bool {
+        flush_editor_to_tab();
+        let mut tset = tabs();
+        let Some(doc) = tset.active_doc() else {
+            return false;
+        };
+        let path = if save_as || doc.path.is_none() {
+            fs::io::pick_save_file(doc.path.as_deref())
+        } else {
+            doc.path.clone()
+        };
+        let Some(path) = path else {
+            return false;
+        };
+        if fs::io::write_text(&path, &doc.content).is_err() {
+            return false;
+        }
+        if let Some(d) = tset.active_doc_mut() {
+            d.path = Some(path);
+            d.mark_saved();
+        }
+        tabs.set(tset);
+        persist();
+        true
+    };
+
+    let mut open_path = move |path: PathBuf| {
+        flush_editor_to_tab();
+        if let Ok(text) = fs::io::read_text(&path) {
+            let id = tabs.write().open_path(&path, text);
+            load_tab_into_editor(id);
+            persist();
+        }
+    };
+
+    let mut dispatch = move |cmd: Command| {
+        match cmd {
+            Command::NewTab => {
+                flush_editor_to_tab();
+                let lang = config().language;
+                let id = tabs.write().new_untitled(t(lang, "untitled"));
+                load_tab_into_editor(id);
+            }
+            Command::OpenFile => {
+                if let Some(p) = fs::io::pick_open_file() {
+                    open_path(p);
+                }
+            }
+            Command::OpenFolder => {
+                if let Some(folder) = fs::io::pick_folder() {
+                    tree.set(fs::tree::read_dir_nodes(&folder));
+                    workspace.write().root = Some(folder);
+                    persist();
+                }
+            }
+            Command::Save => {
+                let _ = do_save(false);
+            }
+            Command::SaveAs => {
+                let _ = do_save(true);
+            }
+            Command::CloseTab { id, force } => {
+                flush_editor_to_tab();
+                let id = if id.0.is_nil() {
+                    match tabs().active {
+                        Some(a) => a,
+                        None => return,
+                    }
+                } else {
+                    id
+                };
+                let dirty = tabs().docs.iter().any(|d| d.id == id && d.is_dirty());
+                if dirty && !force {
+                    pending.set(Some(PendingKind::Close(id)));
+                    dialog.set(Some(Dialog::Unsaved {
+                        message: t(config().language, "dlg.save_body").to_string(),
+                    }));
+                    return;
+                }
+                tabs.write().close(id);
+                if let Some(doc) = tabs().active_doc() {
+                    load_tab_into_editor(doc.id);
+                } else {
+                    let lang = config().language;
+                    let nid = tabs.write().new_untitled(t(lang, "untitled"));
+                    load_tab_into_editor(nid);
+                }
+            }
+            Command::ActivateTab(id) => {
+                flush_editor_to_tab();
+                tabs.write().activate(id);
+                load_tab_into_editor(id);
+            }
+            Command::NextTab => {
+                flush_editor_to_tab();
+                tabs.write().next();
+                if let Some(d) = tabs().active_doc() {
+                    load_tab_into_editor(d.id);
+                }
+            }
+            Command::PrevTab => {
+                flush_editor_to_tab();
+                tabs.write().prev();
+                if let Some(d) = tabs().active_doc() {
+                    load_tab_into_editor(d.id);
+                }
+            }
+            Command::Undo => {
+                let idx = hist_idx();
+                if idx > 0 {
+                    applying_hist.set(true);
+                    let next = idx - 1;
+                    hist_idx.set(next);
+                    if let Some(text) = history().get(next as usize).cloned() {
+                        editor_text.set(text.clone());
+                        tabs.with_mut(|t| {
+                            if let Some(d) = t.active_doc_mut() {
+                                d.content.clone_from(&text);
+                            }
+                        });
+                        spawn(async move {
+                            ui::editor::set_source_text_and_selection(&text, text.len(), text.len()).await;
+                        });
+                    }
+                }
+            }
+            Command::Redo => {
+                let h = history();
+                let idx = hist_idx();
+                if (idx + 1) < h.len() as isize {
+                    applying_hist.set(true);
+                    let next = idx + 1;
+                    hist_idx.set(next);
+                    if let Some(text) = h.get(next as usize).cloned() {
+                        editor_text.set(text.clone());
+                        tabs.with_mut(|t| {
+                            if let Some(d) = t.active_doc_mut() {
+                                d.content.clone_from(&text);
+                            }
+                        });
+                        spawn(async move {
+                            ui::editor::set_source_text_and_selection(&text, text.len(), text.len()).await;
+                        });
+                    }
+                }
+            }
+            Command::Format(action) => {
+                let view = workspace().view_mode;
+                if view == ViewMode::Wysiwyg {
+                    spawn(async move {
+                        let (cmd, val) = wysiwyg_cmd(&action);
+                        ui::editor::wysiwyg_exec(cmd, val).await;
+                    });
+                    return;
+                }
+                if view == ViewMode::PreviewOnly {
+                    return;
+                }
+                let text = editor_text();
+                spawn(async move {
+                    let (from_u, to_u) = ui::editor::read_cm_selection().await;
+                    let from = utf16_to_byte(&text, from_u);
+                    let to = utf16_to_byte(&text, to_u);
+                    let result = apply_format(&text, from, to, &action);
+                    push_history(&mut history, &mut hist_idx, &result.text);
+                    editor_text.set(result.text.clone());
+                    tabs.with_mut(|t| {
+                        if let Some(d) = t.active_doc_mut() {
+                            d.content.clone_from(&result.text);
+                        }
+                    });
+                    let a = byte_to_utf16(&result.text, result.selection_start);
+                    let b = byte_to_utf16(&result.text, result.selection_end);
+                    ui::editor::set_source_text_and_selection(&result.text, a, b).await;
+                    let (l, c) = wrap::line_col_at(&result.text, result.selection_start);
+                    cursor.set((l, c));
+                });
+            }
+            Command::ToggleSidebar => {
+                workspace.write().sidebar_visible = !workspace().sidebar_visible;
+                persist();
+            }
+            Command::SetSidebarMode(mode) => {
+                let mut w = workspace();
+                if w.sidebar_mode == mode && w.sidebar_visible {
+                    w.sidebar_visible = false;
+                } else {
+                    w.sidebar_mode = mode;
+                    w.sidebar_visible = true;
+                }
+                workspace.set(w);
+                persist();
+            }
+            Command::SetViewMode(mode) => {
+                if workspace().view_mode == ViewMode::Wysiwyg && mode != ViewMode::Wysiwyg {
+                    let mut editor_text = editor_text;
+                    let mut tabs = tabs;
+                    spawn(async move {
+                        if let Some(html) = ui::editor::wysiwyg_html().await {
+                            let md = html_to_markdown(&html);
+                            editor_text.set(md.clone());
+                            tabs.with_mut(|t| {
+                                if let Some(d) = t.active_doc_mut() {
+                                    d.content = md;
+                                }
+                            });
+                        }
+                    });
+                }
+                if mode == ViewMode::Wysiwyg {
+                    let html = preview_html(&tabs(), &editor_text(), workspace().root.as_deref());
+                    wysiwyg_seed.set(html);
+                    wysiwyg_gen.set(wysiwyg_gen() + 1);
+                }
+                workspace.write().view_mode = mode;
+                persist();
+            }
+            Command::FindInFile | Command::FindReplaceInFile => {
+                find_open.set(true);
+                spawn(async {
+                    ui::editor::focus_find().await;
+                });
+            }
+            Command::WorkspaceSearch => {
+                workspace.write().sidebar_mode = SidebarMode::Search;
+                workspace.write().sidebar_visible = true;
+            }
+            Command::ExportHtml => export_current(&tabs(), &editor_text(), false),
+            Command::ExportPdf => export_current(&tabs(), &editor_text(), true),
+            Command::SetTheme(th) => {
+                config.write().theme = th;
+                persist();
+            }
+            Command::SetLanguage(l) => {
+                config.write().language = l;
+                persist();
+            }
+            Command::JumpTo { line, byte: _ } => {
+                workspace.write().view_mode = ViewMode::Split;
+                spawn(async move {
+                    ui::editor::cm_goto_line(line).await;
+                });
+            }
+            Command::ShowShortcuts => dialog.set(Some(Dialog::Shortcuts)),
+            Command::ShowInfo => dialog.set(Some(Dialog::Info)),
+            Command::Quit => {
+                flush_editor_to_tab();
+                if tabs().docs.iter().any(|d| d.is_dirty()) {
+                    pending.set(Some(PendingKind::Quit));
+                    dialog.set(Some(Dialog::Unsaved {
+                        message: t(config().language, "dlg.save_body").to_string(),
+                    }));
+                } else {
+                    persist();
+                    std::process::exit(0);
+                }
+            }
+        }
+        line_col_tick.set(line_col_tick() + 1);
+    };
+
+    let mut on_cmd = move |c: Command| dispatch(c);
+
+    let lang = config().language;
+    let theme = config().theme;
+    let w = workspace();
+    let tset = tabs();
+    let text = editor_text();
+    let html = preview_html(&tset, &text, w.root.as_deref());
+    let words = word_count(&text);
+    let (line, col) = cursor();
+    let outline = outline::build_outline(&text);
+    let split_class = match w.view_mode {
+        ViewMode::Split => "split",
+        ViewMode::PreviewOnly => "split preview-only",
+        ViewMode::Wysiwyg => "split wysiwyg-only",
+    };
+
+    let sidebar_w = w.sidebar_width.max(140.0);
+    let split_pct = (w.split_ratio.clamp(0.2, 0.8) * 100.0).round();
+
+    rsx! {
+        style { dangerous_inner_html: "{APP_CSS}" }
+        div {
+            class: "app-root {theme.css_class()}",
+            tabindex: "0",
+            style: "--sidebar-w: {sidebar_w}px; --split-pct: {split_pct}%",
+            onkeydown: move |e| handle_key(&e, on_cmd),
+            onclick: move |_| menu_open.set(None),
+            onmouseup: move |_| drag.set(DragMode::None),
+            onmousemove: move |e| {
+                let x = e.client_coordinates().x;
+                match drag() {
+                    DragMode::Sidebar => {
+                        let width = (x - 44.0).clamp(140.0, 640.0);
+                        workspace.write().sidebar_width = width as f32;
+                    }
+                    DragMode::Split { left, width } => {
+                        let ratio = ((x - left) / width.max(1.0)) as f32;
+                        workspace.write().split_ratio = ratio.clamp(0.2, 0.8);
+                    }
+                    DragMode::None => {}
+                }
+            },
+            MenuBar { lang, on_cmd, open: menu_open }
+            div { class: "workspace",
+                ui::activity_bar::ActivityBar {
+                    mode: w.sidebar_mode,
+                    visible: w.sidebar_visible,
+                    lang,
+                    on_cmd,
+                }
+                if w.sidebar_visible {
+                    ui::sidebar::Sidebar {
+                        mode: w.sidebar_mode,
+                        lang,
+                        folder_label: w.root.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+                        tree: tree(),
+                        outline,
+                        search_query: search_query(),
+                        search_hits: search_hits(),
+                        on_cmd,
+                        on_open_path: move |p| open_path(p),
+                        on_toggle_dir: move |p: PathBuf| {
+                            tree.with_mut(|nodes| toggle_path(nodes, &p));
+                        },
+                        on_search: move |(q, case_s, regex, md_only): (String, bool, bool, bool)| {
+                            search_query.set(q.clone());
+                            if let Some(root) = workspace().root.clone() {
+                                match fs::search::search_workspace(&root, &q, case_s, regex, md_only, 500, 2000) {
+                                    Ok(hits) => search_hits.set(hits),
+                                    Err(_) => search_hits.set(Vec::new()),
+                                }
+                            } else {
+                                search_hits.set(Vec::new());
+                            }
+                        },
+                        on_jump: move |(line, byte)| on_cmd(Command::JumpTo { line, byte }),
+                    }
+                    div {
+                        class: "sidebar-resizer",
+                        onmousedown: move |e| {
+                            e.stop_propagation();
+                            drag.set(DragMode::Sidebar);
+                        },
+                    }
+                }
+                div { class: "main-col",
+                    ui::toolbar::Toolbar { lang, view: w.view_mode, on_cmd }
+                    if find_open() {
+                        FindBar {
+                            lang,
+                            query: find_query(),
+                            index: find_idx(),
+                            total: fs::search::find_in_text(&text, &find_query(), false).len(),
+                            on_query: move |q| {
+                                find_query.set(q);
+                                find_idx.set(0);
+                            },
+                            on_close: move |_| find_open.set(false),
+                            on_next: move |_| {
+                                let hits = fs::search::find_in_text(&editor_text(), &find_query(), false);
+                                if hits.is_empty() { return; }
+                                let i = (find_idx() + 1) % hits.len();
+                                find_idx.set(i);
+                                let (_l, a, b) = hits[i];
+                                let text = editor_text();
+                                spawn(async move {
+                                    ui::editor::set_cm_selection(byte_to_utf16(&text, a), byte_to_utf16(&text, b)).await;
+                                });
+                            },
+                            on_prev: move |_| {
+                                let hits = fs::search::find_in_text(&editor_text(), &find_query(), false);
+                                if hits.is_empty() { return; }
+                                let i = if find_idx() == 0 { hits.len() - 1 } else { find_idx() - 1 };
+                                find_idx.set(i);
+                                let (_l, a, b) = hits[i];
+                                let text = editor_text();
+                                spawn(async move {
+                                    ui::editor::set_cm_selection(byte_to_utf16(&text, a), byte_to_utf16(&text, b)).await;
+                                });
+                            },
+                            on_replace: move |rep: String| {
+                                let q = find_query();
+                                if q.is_empty() { return; }
+                                let mut text = editor_text();
+                                if let Some(pos) = text.find(&q) {
+                                    text.replace_range(pos..pos + q.len(), &rep);
+                                    push_history(&mut history, &mut hist_idx, &text);
+                                    editor_text.set(text);
+                                }
+                            },
+                        }
+                    }
+                    ui::tabs::TabStrip { tabs: tset.clone(), lang, on_cmd }
+                    div { class: "{split_class}",
+                        if w.view_mode != ViewMode::PreviewOnly && w.view_mode != ViewMode::Wysiwyg {
+                            div { class: "source-pane",
+                                ui::editor::SourceEditor { value: editor_text, theme, lang }
+                            }
+                            div {
+                                class: "split-resizer",
+                                onmousedown: move |e| {
+                                    e.stop_propagation();
+                                    spawn(async move {
+                                        let mut eval = document::eval(
+                                            r#"
+                                            const r = document.querySelector('.split').getBoundingClientRect();
+                                            dioxus.send({left: r.left, width: r.width});
+                                            "#,
+                                        );
+                                        #[derive(serde::Deserialize)]
+                                        struct Rect { left: f64, width: f64 }
+                                        if let Ok(r) = eval.recv::<Rect>().await {
+                                            drag.set(DragMode::Split { left: r.left, width: r.width });
+                                        }
+                                    });
+                                },
+                            }
+                        }
+                        if w.view_mode == ViewMode::Wysiwyg {
+                            ui::wysiwyg::WysiwygPane {
+                                key: "{wysiwyg_gen()}",
+                                html: wysiwyg_seed(),
+                                on_input: move |_| {
+                                    spawn(async move {
+                                        if let Some(html) = ui::editor::wysiwyg_html().await {
+                                            let md = html_to_markdown(&html);
+                                            editor_text.set(md.clone());
+                                            tabs.with_mut(|t| {
+                                                if let Some(d) = t.active_doc_mut() {
+                                                    d.content = md;
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
+                            }
+                        } else {
+                            ui::preview::Preview { html }
+                        }
+                    }
+                    ui::statusbar::StatusBar {
+                        lang,
+                        theme,
+                        words,
+                        line,
+                        col,
+                        view: w.view_mode,
+                        on_cmd,
+                    }
+                }
+            }
+            ui::dialogs::DialogHost {
+                dialog: dialog(),
+                lang,
+                on_cmd,
+                on_save: move |_| {
+                    if do_save(false) {
+                        dialog.set(None);
+                        if let Some(p) = pending() {
+                            pending.set(None);
+                            match p {
+                                PendingKind::Close(id) => on_cmd(Command::CloseTab { id, force: true }),
+                                PendingKind::Quit => on_cmd(Command::Quit),
+                            }
+                        }
+                    }
+                },
+                on_discard: move |_| {
+                    dialog.set(None);
+                    if let Some(p) = pending.take() {
+                        match p {
+                            PendingKind::Close(id) => {
+                                tabs.with_mut(|t| {
+                                    if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                                        d.content.clone_from(&d.saved_content);
+                                    }
+                                });
+                                on_cmd(Command::CloseTab { id, force: true });
+                            }
+                            PendingKind::Quit => {
+                                persist();
+                                std::process::exit(0);
+                            }
+                        }
+                    }
+                },
+                on_cancel: move |_| { dialog.set(None); pending.set(None); },
+                on_close: move |_| { dialog.set(None); pending.set(None); },
+            }
+        }
+    }
+}
+
+fn preview_html(tabs: &TabSet, text: &str, workspace_root: Option<&Path>) -> String {
+    let base = tabs
+        .active_doc()
+        .and_then(|d| d.base_dir())
+        .or(workspace_root);
+    render::markdown_to_html(text, base)
+}
+
+fn push_history(history: &mut Signal<Vec<String>>, hist_idx: &mut Signal<isize>, text: &str) {
+    let mut h = history();
+    let idx = hist_idx();
+    if idx >= 0 {
+        let keep = (idx as usize) + 1;
+        if keep < h.len() {
+            h.truncate(keep);
+        }
+    }
+    if h.last().map(|s| s.as_str()) == Some(text) {
+        return;
+    }
+    h.push(text.to_string());
+    if h.len() > 80 {
+        h.remove(0);
+    }
+    hist_idx.set((h.len() as isize) - 1);
+    history.set(h);
+}
+
+fn toggle_path(nodes: &mut [FsNode], path: &Path) {
+    for n in nodes.iter_mut() {
+        if n.path == path {
+            if n.children.is_some() {
+                n.children = None;
+            } else {
+                fs::tree::expand(n);
+            }
+            return;
+        }
+        if let Some(ch) = n.children.as_mut() {
+            toggle_path(ch, path);
+        }
+    }
+}
+
+fn wysiwyg_cmd(action: &FormatAction) -> (&'static str, &'static str) {
+    match action {
+        FormatAction::WrapInline { prefix, .. } if *prefix == "**" => ("bold", ""),
+        FormatAction::WrapInline { prefix, .. } if *prefix == "*" => ("italic", ""),
+        FormatAction::WrapInline { prefix, .. } if *prefix == "~~" => ("strikeThrough", ""),
+        FormatAction::PrefixLines { prefix } => match prefix {
+            crate::markdown::wrap::LinePrefix::Heading(1) => ("formatBlock", "H1"),
+            crate::markdown::wrap::LinePrefix::Heading(2) => ("formatBlock", "H2"),
+            crate::markdown::wrap::LinePrefix::Heading(3) => ("formatBlock", "H3"),
+            crate::markdown::wrap::LinePrefix::Quote => ("formatBlock", "BLOCKQUOTE"),
+            crate::markdown::wrap::LinePrefix::Bullet => ("insertUnorderedList", ""),
+            crate::markdown::wrap::LinePrefix::Ordered => ("insertOrderedList", ""),
+            _ => ("insertText", ""),
+        },
+        _ => ("insertText", ""),
+    }
+}
+
+fn export_current(tabs: &TabSet, text: &str, pdf: bool) {
+    let title = tabs
+        .active_doc()
+        .map(|d| d.title("document"))
+        .unwrap_or_else(|| "document".into());
+    let stem = Path::new(&title)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".into());
+    let base = tabs.active_doc().and_then(|d| d.base_dir());
+    let html = standalone_html(text, &title, base);
+    let ext = if pdf { "pdf" } else { "html" };
+    let filter = if pdf { "PDF" } else { "HTML" };
+    if let Some(path) = fs::io::pick_export(&stem, ext, filter) {
+        if pdf {
+            let html_path = path.with_extension("html");
+            let _ = std::fs::write(&html_path, &html);
+            spawn(async move {
+                ui::editor::print_preview().await;
+            });
+        } else {
+            let _ = std::fs::write(&path, html);
+        }
+    }
+}
+
+fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'static) {
+    let mods = e.modifiers();
+    let ctrl = mods.ctrl() || mods.meta();
+    if !ctrl {
+        return;
+    }
+    let shift = mods.shift();
+    let alt = mods.alt();
+    let ch = match e.key() {
+        Key::Tab => {
+            e.prevent_default();
+            if shift {
+                on_cmd(Command::PrevTab);
+            } else {
+                on_cmd(Command::NextTab);
+            }
+            return;
+        }
+        Key::Character(c) => c.to_lowercase(),
+        _ => return,
+    };
+    if ch == "\\" {
+        e.prevent_default();
+        on_cmd(Command::ToggleSidebar);
+        return;
+    }
+    let handled = match (ch.as_str(), shift, alt) {
+        ("n", false, false) => Some(Command::NewTab),
+        ("o", true, false) => Some(Command::OpenFolder),
+        ("o", false, false) => Some(Command::OpenFile),
+        ("s", true, false) => Some(Command::SaveAs),
+        ("s", false, false) => Some(Command::Save),
+        ("w", true, false) => Some(Command::SetViewMode(ViewMode::Wysiwyg)),
+        ("w", false, false) => Some(Command::CloseTab {
+            id: TabId(uuid::Uuid::nil()),
+            force: false,
+        }),
+        ("b", false, false) => Some(Command::Format(FormatAction::WrapInline {
+            prefix: "**",
+            suffix: "**",
+        })),
+        ("i", true, false) => Some(Command::Format(FormatAction::Snippet(
+            crate::commands::SnippetKind::Image,
+        ))),
+        ("i", false, false) => Some(Command::Format(FormatAction::WrapInline {
+            prefix: "*",
+            suffix: "*",
+        })),
+        ("q", false, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Quote,
+        })),
+        ("k", false, false) => Some(Command::Format(FormatAction::WrapBlock { fence: "```" })),
+        ("u", false, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Bullet,
+        })),
+        ("0", true, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Ordered,
+        })),
+        ("l", false, false) => Some(Command::Format(FormatAction::Snippet(
+            crate::commands::SnippetKind::Link,
+        ))),
+        ("t", true, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Task,
+        })),
+        ("h", true, false) => Some(Command::Format(FormatAction::Snippet(
+            crate::commands::SnippetKind::Hr,
+        ))),
+        ("h", false, false) => Some(Command::FindReplaceInFile),
+        ("f", true, false) => Some(Command::WorkspaceSearch),
+        ("f", false, false) => Some(Command::FindInFile),
+        ("e", false, false) => Some(Command::ExportPdf),
+        ("p", true, false) => Some(Command::SetViewMode(ViewMode::PreviewOnly)),
+        ("1", false, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Heading(1),
+        })),
+        ("2", false, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Heading(2),
+        })),
+        ("3", false, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Heading(3),
+        })),
+        ("4", false, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Heading(4),
+        })),
+        ("5", false, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Heading(5),
+        })),
+        ("6", false, false) => Some(Command::Format(FormatAction::PrefixLines {
+            prefix: crate::markdown::wrap::LinePrefix::Heading(6),
+        })),
+        ("x", true, false) => Some(Command::Format(FormatAction::WrapInline {
+            prefix: "~~",
+            suffix: "~~",
+        })),
+        ("z", false, false) => Some(Command::Undo),
+        ("y", false, false) => Some(Command::Redo),
+        _ => None,
+    };
+    if let Some(cmd) = handled {
+        e.prevent_default();
+        on_cmd(cmd);
+    }
+}
+
+#[component]
+fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'static str>>) -> Element {
+    let item = |label: &'static str, accel: &str, cmd: Command| {
+        let on_cmd = on_cmd;
+        rsx! {
+            button {
+                onclick: move |_| { open.set(None); on_cmd.call(cmd.clone()); },
+                span { "{t(lang, label)}" }
+                span { class: "accel", "{accel}" }
+            }
+        }
+    };
+    rsx! {
+        div {
+            class: "menubar",
+            onclick: move |e| e.stop_propagation(),
+            Menu { lang, id: "file", title: "menu.file", open,
+                {item("cmd.new", "Ctrl+N", Command::NewTab)}
+                {item("cmd.open", "Ctrl+O", Command::OpenFile)}
+                {item("cmd.open_folder", "Ctrl+Shift+O", Command::OpenFolder)}
+                div { class: "sep" }
+                {item("cmd.save", "Ctrl+S", Command::Save)}
+                {item("cmd.save_as", "Ctrl+Shift+S", Command::SaveAs)}
+                div { class: "sep" }
+                {item("cmd.export_pdf", "Ctrl+E", Command::ExportPdf)}
+                {item("cmd.export_html", "", Command::ExportHtml)}
+                div { class: "sep" }
+                {item("cmd.quit", "", Command::Quit)}
+            }
+            Menu { lang, id: "edit", title: "menu.edit", open,
+                {item("cmd.find", "Ctrl+F", Command::FindInFile)}
+                {item("cmd.replace", "Ctrl+H", Command::FindReplaceInFile)}
+                {item("cmd.find_workspace", "Ctrl+Shift+F", Command::WorkspaceSearch)}
+            }
+            Menu { lang, id: "insert", title: "menu.insert", open,
+                {item("fmt.bold", "Ctrl+B", Command::Format(FormatAction::WrapInline { prefix: "**", suffix: "**" }))}
+                {item("fmt.italic", "Ctrl+I", Command::Format(FormatAction::WrapInline { prefix: "*", suffix: "*" }))}
+                {item("fmt.link", "Ctrl+L", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Link)))}
+                {item("fmt.table", "Ctrl+Shift+K", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Table)))}
+            }
+            Menu { lang, id: "view", title: "menu.view", open,
+                {item("view.split", "", Command::SetViewMode(ViewMode::Split))}
+                {item("view.preview", "Ctrl+Shift+P", Command::SetViewMode(ViewMode::PreviewOnly))}
+                {item("view.wysiwyg", "Ctrl+Shift+W", Command::SetViewMode(ViewMode::Wysiwyg))}
+                div { class: "sep" }
+                {item("view.sidebar", "Ctrl+\\", Command::ToggleSidebar)}
+            }
+            Menu { lang, id: "help", title: "menu.help", open,
+                {item("dlg.shortcuts", "", Command::ShowShortcuts)}
+                div { class: "sep" }
+                {item("dlg.info", "", Command::ShowInfo)}
+            }
+        }
+    }
+}
+
+#[component]
+fn Menu(
+    lang: Lang,
+    id: &'static str,
+    title: &'static str,
+    mut open: Signal<Option<&'static str>>,
+    children: Element,
+) -> Element {
+    let is_open = open() == Some(id);
+    rsx! {
+        div { class: if is_open { "menu open" } else { "menu" },
+            button {
+                class: "menu-btn",
+                onclick: move |_| {
+                    if is_open { open.set(None); } else { open.set(Some(id)); }
+                },
+                "{t(lang, title)}"
+            }
+            div { class: "dropdown", {children} }
+        }
+    }
+}
+
+#[component]
+fn FindBar(
+    lang: Lang,
+    query: String,
+    index: usize,
+    total: usize,
+    on_query: EventHandler<String>,
+    on_close: EventHandler<()>,
+    on_next: EventHandler<()>,
+    on_prev: EventHandler<()>,
+    on_replace: EventHandler<String>,
+) -> Element {
+    let mut rep = use_signal(String::new);
+    let pos = if total == 0 { 0 } else { index + 1 };
+    rsx! {
+        div { class: "findbar",
+            input {
+                id: "find-query",
+                r#type: "text",
+                value: "{query}",
+                placeholder: t(lang, "search.placeholder"),
+                oninput: move |e| on_query.call(e.value()),
+                onkeydown: move |e| if e.key() == Key::Enter { on_next.call(()); },
+            }
+            span { "{pos}/{total}" }
+            button { onclick: move |_| on_prev.call(()), "{t(lang, \"dlg.prev\")}" }
+            button { onclick: move |_| on_next.call(()), "{t(lang, \"dlg.next\")}" }
+            input {
+                r#type: "text",
+                value: "{rep}",
+                placeholder: t(lang, "search.replace"),
+                oninput: move |e| rep.set(e.value()),
+            }
+            button { onclick: move |_| on_replace.call(rep()), "{t(lang, \"dlg.replace\")}" }
+            button { onclick: move |_| on_close.call(()), "×" }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+[application]
+name = "markdown-editor"
+default_platform = "desktop"
+out_dir = "dist"
+asset_dir = "assets"
+
+[web.app]
+title = "Markdown Editor"
+
+[web.watcher]
+reload_html = true
+watch_path = ["src", "assets"]
+
+[bundle]
+name = "Markdown Editor"
+identifier = "com.birdseed.markdown-editor"
+publisher = "BirdSeed Software"
+copyright = "Copyright (c) BirdSeed Software / Thomas Wimmer"
+category = "Developer Tool"
+short_description = "Cross-platform Markdown editor"
+long_description = "A desktop Markdown editor with live preview, inspired by MarkdownPad 2 and VS Code."

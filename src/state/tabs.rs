@@ -1,0 +1,85 @@
+use super::document::{Document, TabId};
+use std::path::Path;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TabSet {
+    pub docs: Vec<Document>,
+    pub active: Option<TabId>,
+    untitled_seq: u32,
+}
+
+impl TabSet {
+    pub fn active_doc(&self) -> Option<&Document> {
+        let id = self.active?;
+        self.docs.iter().find(|d| d.id == id)
+    }
+
+    pub fn active_doc_mut(&mut self) -> Option<&mut Document> {
+        let id = self.active?;
+        self.docs.iter_mut().find(|d| d.id == id)
+    }
+
+    pub fn new_untitled(&mut self, untitled_label: &str) -> TabId {
+        self.untitled_seq += 1;
+        let doc = Document::untitled(self.untitled_seq, untitled_label);
+        let id = doc.id;
+        self.docs.push(doc);
+        self.active = Some(id);
+        id
+    }
+
+    pub fn open_path(&mut self, path: &Path, content: String) -> TabId {
+        if let Some(existing) = self.docs.iter().find(|d| d.path.as_deref() == Some(path)) {
+            self.active = Some(existing.id);
+            return existing.id;
+        }
+        let doc = Document::from_path(path.to_path_buf(), content);
+        let id = doc.id;
+        self.docs.push(doc);
+        self.active = Some(id);
+        id
+    }
+
+    pub fn activate(&mut self, id: TabId) {
+        if self.docs.iter().any(|d| d.id == id) {
+            self.active = Some(id);
+        }
+    }
+
+    pub fn close(&mut self, id: TabId) {
+        self.docs.retain(|d| d.id != id);
+        if self.active == Some(id) {
+            self.active = self.docs.last().map(|d| d.id);
+        }
+    }
+
+    pub fn next(&mut self) {
+        if self.docs.is_empty() {
+            return;
+        }
+        let idx = self
+            .active
+            .and_then(|id| self.docs.iter().position(|d| d.id == id))
+            .unwrap_or(0);
+        let next = (idx + 1) % self.docs.len();
+        self.active = Some(self.docs[next].id);
+    }
+
+    pub fn prev(&mut self) {
+        if self.docs.is_empty() {
+            return;
+        }
+        let idx = self
+            .active
+            .and_then(|id| self.docs.iter().position(|d| d.id == id))
+            .unwrap_or(0);
+        let prev = if idx == 0 { self.docs.len() - 1 } else { idx - 1 };
+        self.active = Some(self.docs[prev].id);
+    }
+
+    pub fn ensure_one(&mut self, untitled_label: &str) {
+        if self.docs.is_empty() {
+            self.new_untitled(untitled_label);
+        }
+    }
+}

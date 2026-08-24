@@ -1,0 +1,88 @@
+#![allow(non_snake_case)]
+
+mod app;
+mod commands;
+mod config;
+mod export;
+mod fs;
+mod i18n;
+mod markdown;
+mod state;
+mod ui;
+mod version;
+
+use crate::markdown::render::url_to_path;
+use dioxus::desktop::{Config, WindowBuilder};
+use dioxus::desktop::tao::dpi::LogicalSize;
+use std::borrow::Cow;
+use std::fs as stdfs;
+
+fn main() {
+    let css = include_str!("../assets/main.css");
+    let cfg = Config::new()
+        .with_menu(None)
+        .with_custom_head(format!("<style>{css}</style>"))
+        .with_window(
+            WindowBuilder::new()
+                .with_title(version::APP_NAME)
+                .with_inner_size(LogicalSize::new(1280.0, 800.0))
+                .with_min_inner_size(LogicalSize::new(900.0, 600.0)),
+        )
+        .with_custom_protocol("mdasset", |_webview_id, request| {
+            serve_mdasset(request)
+        });
+
+    dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(app::App);
+}
+
+fn serve_mdasset(
+    request: dioxus::desktop::wry::http::Request<Vec<u8>>,
+) -> dioxus::desktop::wry::http::Response<Cow<'static, [u8]>> {
+    use dioxus::desktop::wry::http::{header, Response, StatusCode};
+
+    let path_raw = request.uri().path().trim_start_matches('/');
+    let decoded = urlencoding_lite(path_raw);
+    let mut full = decoded;
+    if let Some(host) = request.uri().host() {
+        if !host.is_empty() && host != "localhost" {
+            full = format!("{host}/{full}");
+        }
+    }
+    let path = url_to_path(&full);
+    let body = stdfs::read(&path).unwrap_or_default();
+    let mime = mime_guess::from_path(&path)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
+    let ok = path.is_file();
+    Response::builder()
+        .status(if ok { StatusCode::OK } else { StatusCode::NOT_FOUND })
+        .header(header::CONTENT_TYPE, mime)
+        .body(Cow::Owned(body))
+        .unwrap_or_else(|_| {
+            Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(Cow::Owned(Vec::new()))
+                .expect("empty response")
+        })
+}
+
+fn urlencoding_lite(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
+            {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}

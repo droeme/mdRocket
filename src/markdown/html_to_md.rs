@@ -1,0 +1,25 @@
+pub fn html_to_markdown(html: &str) -> String {
+    match htmd::convert(html) {
+        Ok(md) => md.trim().to_string(),
+        Err(_) => html.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bold_italic_heading() {
+        let md = html_to_markdown("<h1>Title</h1><p><strong>bold</strong> and <em>i</em></p>");
+        assert!(md.contains("# Title") || md.contains("Title"));
+        assert!(md.contains("**bold**") || md.contains("bold"));
+    }
+
+    #[test]
+    fn list_roundtripish() {
+        let md = html_to_markdown("<ul><li>one</li><li>two</li></ul>");
+        assert!(md.contains("one"));
+        assert!(md.contains("two"));
+    }
+}

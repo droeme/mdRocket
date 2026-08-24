@@ -1,0 +1,125 @@
+use ignore::WalkBuilder;
+use regex::Regex;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub path: PathBuf,
+    pub line: usize,
+    pub excerpt: String,
+}
+
+pub fn search_workspace(
+    root: &Path,
+    query: &str,
+    case_sensitive: bool,
+    regex: bool,
+    markdown_only: bool,
+    max_files: usize,
+    max_hits: usize,
+) -> Result<Vec<SearchHit>, String> {
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let matcher: Box<dyn Fn(&str) -> bool> = if regex {
+        let mut builder = regex::RegexBuilder::new(query);
+        builder.case_insensitive(!case_sensitive);
+        let re: Regex = builder.build().map_err(|e| e.to_string())?;
+        Box::new(move |line: &str| re.is_match(line))
+    } else if case_sensitive {
+        let q = query.to_string();
+        Box::new(move |line: &str| line.contains(&q))
+    } else {
+        let q = query.to_lowercase();
+        Box::new(move |line: &str| line.to_lowercase().contains(&q))
+    };
+
+    let mut hits = Vec::new();
+    let mut files = 0usize;
+    let walker = WalkBuilder::new(root)
+        .hidden(true)
+        .git_ignore(true)
+        .build();
+    for entry in walker.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        if markdown_only && !super::tree::is_editable(path) {
+            continue;
+        }
+        files += 1;
+        if files > max_files {
+            break;
+        }
+        let Ok(text) = super::io::read_text(path) else {
+            continue;
+        };
+        for (i, line) in text.lines().enumerate() {
+            if matcher(line) {
+                hits.push(SearchHit {
+                    path: path.to_path_buf(),
+                    line: i + 1,
+                    excerpt: truncate(line.trim(), 120),
+                });
+                if hits.len() >= max_hits {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn find_in_text(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    if case_sensitive {
+        let mut start = 0;
+        while let Some(pos) = text[start..].find(query) {
+            let abs = start + pos;
+            let line = text[..abs].bytes().filter(|&b| b == b'\n').count() + 1;
+            hits.push((line, abs, abs + query.len()));
+            start = abs + query.len().max(1);
+        }
+    } else {
+        let lower = text.to_lowercase();
+        let q = query.to_lowercase();
+        let mut start = 0;
+        while let Some(pos) = lower[start..].find(&q) {
+            let abs = start + pos;
+            let line = text[..abs].bytes().filter(|&b| b == b'\n').count() + 1;
+            let len = query.len();
+            hits.push((line, abs, abs + len));
+            start = abs + len.max(1);
+        }
+    }
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_literal() {
+        let hits = find_in_text("Hello\nhello", "hello", false);
+        assert_eq!(hits.len(), 2);
+        let hits = find_in_text("Hello\nhello", "hello", true);
+        assert_eq!(hits.len(), 1);
+    }
+}
