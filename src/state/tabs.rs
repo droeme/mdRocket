@@ -51,6 +51,10 @@ impl TabSet {
         if self.active == Some(id) {
             self.active = self.docs.last().map(|d| d.id);
         }
+        if self.docs.is_empty() {
+            self.active = None;
+            self.untitled_seq = 0;
+        }
     }
 
     pub fn next(&mut self) {
@@ -81,5 +85,24 @@ impl TabSet {
         if self.docs.is_empty() {
             self.new_untitled(untitled_label);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_tab_can_close_without_replacement() {
+        let mut set = TabSet::default();
+        let a = set.new_untitled("Unbenannt");
+        assert_eq!(set.docs.len(), 1);
+        set.close(a);
+        assert!(set.docs.is_empty());
+        assert!(set.active.is_none());
+        let b = set.new_untitled("Unbenannt");
+        assert_eq!(set.docs.len(), 1);
+        assert_eq!(set.docs[0].title("Unbenannt"), "Unbenannt");
+        let _ = b;
     }
 }

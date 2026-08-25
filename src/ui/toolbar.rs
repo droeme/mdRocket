@@ -61,6 +61,12 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
 #[component]
 fn ToolBtn(label: String, title: String, onclick: EventHandler<MouseEvent>) -> Element {
     rsx! {
-        button { title, onclick: move |e| onclick.call(e), "{label}" }
+        button {
+            title,
+            // Keep editor focus/selection; otherwise the caret jumps on toolbar clicks.
+            onmousedown: move |e| e.prevent_default(),
+            onclick: move |e| onclick.call(e),
+            "{label}"
+        }
     }
 }

@@ -35,6 +35,110 @@ pub fn is_editable(path: &Path) -> bool {
     )
 }
 
+pub fn is_markdown(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("md" | "markdown" | "mdown")
+    )
+}
+
+pub fn is_image(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "svg"
+                | "ico"
+                | "tif"
+                | "tiff"
+                | "avif"
+                | "jfif"
+        )
+    )
+}
+
+/// Hide non-markdown files. Directories are kept so the tree stays navigable.
+pub fn filter_markdown_only(nodes: &[FsNode]) -> Vec<FsNode> {
+    nodes
+        .iter()
+        .filter_map(|n| {
+            if n.is_dir {
+                let mut c = n.clone();
+                if let Some(ch) = c.children.as_ref() {
+                    c.children = Some(filter_markdown_only(ch));
+                }
+                Some(c)
+            } else if is_markdown(&n.path) {
+                Some(n.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_and_md_ext() {
+        assert!(is_image(Path::new("a.PNG")));
+        assert!(is_image(Path::new("x.jpeg")));
+        assert!(!is_image(Path::new("note.md")));
+        assert!(is_markdown(Path::new("Readme.MD")));
+        assert!(!is_markdown(Path::new("note.txt")));
+    }
+
+    #[test]
+    fn markdown_filter_keeps_dirs_drops_txt() {
+        let nodes = vec![
+            FsNode {
+                name: "src".into(),
+                path: PathBuf::from("src"),
+                is_dir: true,
+                children: Some(vec![
+                    FsNode {
+                        name: "a.md".into(),
+                        path: PathBuf::from("src/a.md"),
+                        is_dir: false,
+                        children: Some(Vec::new()),
+                    },
+                    FsNode {
+                        name: "pic.png".into(),
+                        path: PathBuf::from("src/pic.png"),
+                        is_dir: false,
+                        children: Some(Vec::new()),
+                    },
+                ]),
+            },
+            FsNode {
+                name: "note.txt".into(),
+                path: PathBuf::from("note.txt"),
+                is_dir: false,
+                children: Some(Vec::new()),
+            },
+        ];
+        let f = filter_markdown_only(&nodes);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].name, "src");
+        let ch = f[0].children.as_ref().unwrap();
+        assert_eq!(ch.len(), 1);
+        assert_eq!(ch[0].name, "a.md");
+    }
+}
+
 pub fn read_dir_nodes(dir: &Path) -> Vec<FsNode> {
     let mut nodes = Vec::new();
     let Ok(rd) = fs::read_dir(dir) else {

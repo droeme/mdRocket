@@ -2,11 +2,31 @@ use crate::config::Theme;
 use crate::i18n::Lang;
 use dioxus::prelude::*;
 
+#[derive(Clone, Debug, Default)]
+pub struct SourceSnapshot {
+    pub text: String,
+    pub from: usize,
+    pub to: usize,
+    pub scroll_top: f64,
+    pub scroll_left: f64,
+}
+
 #[component]
 pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang) -> Element {
     let _ = (theme, lang);
     let text = value();
     let line_count = text.lines().count().max(1);
+
+    // Keep the uncontrolled textarea in sync when Rust state is filled
+    // after mount (open file, first paint). Skip if the DOM already matches
+    // so typing and toolbar wraps do not reset the view.
+    use_effect(move || {
+        let current = value();
+        spawn(async move {
+            sync_source_from_signal(&current).await;
+        });
+    });
+
     rsx! {
         div { class: "editor-host",
             div { class: "line-gutter", id: "line-gutter",
@@ -17,8 +37,13 @@ pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang) -> Element 
             textarea {
                 id: "source-input",
                 class: "source-input",
-                value: "{text}",
                 spellcheck: "false",
+                onmounted: move |_| {
+                    let initial = value();
+                    spawn(async move {
+                        seed_source_if_empty(&initial).await;
+                    });
+                },
                 oninput: move |e| value.set(e.value()),
                 onscroll: move |_| {
                     let _ = document::eval(
@@ -34,21 +59,47 @@ pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang) -> Element 
     }
 }
 
-pub async fn read_cm_selection() -> (usize, usize) {
+pub async fn read_source_snapshot() -> SourceSnapshot {
     let mut eval = document::eval(
         r#"
         const ta = document.getElementById('source-input');
-        let from = 0, to = 0;
-        if (ta) { from = ta.selectionStart; to = ta.selectionEnd; }
-        dioxus.send({from, to});
+        let from = 0, to = 0, scrollTop = 0, scrollLeft = 0, text = "";
+        if (ta) {
+            from = ta.selectionStart;
+            to = ta.selectionEnd;
+            scrollTop = ta.scrollTop;
+            scrollLeft = ta.scrollLeft;
+            text = ta.value;
+        }
+        dioxus.send({from, to, scrollTop, scrollLeft, text});
         "#,
     );
     #[derive(serde::Deserialize)]
-    struct Sel {
+    struct Snap {
         from: usize,
         to: usize,
+        #[serde(rename = "scrollTop")]
+        scroll_top: f64,
+        #[serde(rename = "scrollLeft")]
+        scroll_left: f64,
+        text: String,
     }
-    eval.recv::<Sel>().await.ok().map(|s| (s.from, s.to)).unwrap_or((0, 0))
+    eval.recv::<Snap>()
+        .await
+        .ok()
+        .map(|s| SourceSnapshot {
+            text: s.text,
+            from: s.from,
+            to: s.to,
+            scroll_top: s.scroll_top,
+            scroll_left: s.scroll_left,
+        })
+        .unwrap_or_default()
+}
+
+pub async fn read_cm_selection() -> (usize, usize) {
+    let snap = read_source_snapshot().await;
+    (snap.from, snap.to)
 }
 
 pub async fn set_cm_selection(from: usize, to: usize) {
@@ -57,30 +108,94 @@ pub async fn set_cm_selection(from: usize, to: usize) {
         const req = await dioxus.recv();
         const ta = document.getElementById('source-input');
         if (ta) {
-            ta.focus();
+            ta.focus({ preventScroll: true });
             ta.setSelectionRange(req.from, req.to);
             const line = ta.value.slice(0, req.from).split('\n').length;
             const lh = parseFloat(getComputedStyle(ta).lineHeight) || 21;
             ta.scrollTop = Math.max(0, (line - 3) * lh);
+            const g = document.getElementById('line-gutter');
+            if (g) g.scrollTop = ta.scrollTop;
         }
         "#,
     );
     let _ = eval.send(serde_json::json!({ "from": from, "to": to }));
 }
 
-pub async fn set_source_text_and_selection(text: &str, from: usize, to: usize) {
+/// Replace textarea content and restore the previous view (scroll) plus caret.
+/// Never lets the browser scroll the caret into view.
+pub async fn seed_source_if_empty(text: &str) {
+    sync_source_from_signal(text).await;
+}
+
+/// Write `text` into the textarea only when it differs from the DOM.
+/// Empty → filled: caret and scroll stay at the top (never jump to EOF).
+/// Already filled: keep scroll and selection.
+pub async fn sync_source_from_signal(text: &str) {
     let eval = document::eval(
         r#"
         const req = await dioxus.recv();
         const ta = document.getElementById('source-input');
-        if (ta) {
-            ta.value = req.text;
-            ta.focus();
-            ta.setSelectionRange(req.from, req.to);
+        const g = document.getElementById('line-gutter');
+        if (!ta) return;
+        if (ta.value === req.text) return;
+        const wasEmpty = ta.value.length === 0;
+        const st = ta.scrollTop;
+        const sl = ta.scrollLeft;
+        const from = ta.selectionStart;
+        const to = ta.selectionEnd;
+        ta.value = req.text;
+        const len = ta.value.length;
+        if (wasEmpty) {
+            ta.setSelectionRange(0, 0);
+            ta.scrollTop = 0;
+            ta.scrollLeft = 0;
+        } else {
+            ta.setSelectionRange(Math.min(from, len), Math.min(to, len));
+            ta.scrollTop = st;
+            ta.scrollLeft = sl;
         }
+        if (g) g.scrollTop = ta.scrollTop;
         "#,
     );
-    let _ = eval.send(serde_json::json!({ "text": text, "from": from, "to": to }));
+    let _ = eval.send(serde_json::json!({ "text": text }));
+}
+
+pub async fn set_source_text_preserving_view(
+    text: &str,
+    from: usize,
+    to: usize,
+    scroll_top: f64,
+    scroll_left: f64,
+) {
+    let eval = document::eval(
+        r#"
+        const req = await dioxus.recv();
+        const ta = document.getElementById('source-input');
+        const g = document.getElementById('line-gutter');
+        if (!ta) return;
+        ta.value = req.text;
+        try { ta.focus({ preventScroll: true }); } catch (e) { ta.focus(); }
+        const len = ta.value.length;
+        const from = Math.max(0, Math.min(req.from, len));
+        const to = Math.max(0, Math.min(req.to, len));
+        ta.setSelectionRange(from, to);
+        ta.scrollTop = req.scrollTop;
+        ta.scrollLeft = req.scrollLeft;
+        if (g) g.scrollTop = req.scrollTop;
+        "#,
+    );
+    let _ = eval.send(serde_json::json!({
+        "text": text,
+        "from": from,
+        "to": to,
+        "scrollTop": scroll_top,
+        "scrollLeft": scroll_left,
+    }));
+}
+
+pub async fn set_source_text_and_selection(text: &str, from: usize, to: usize) {
+    let snap = read_source_snapshot().await;
+    set_source_text_preserving_view(text, from, to, snap.scroll_top, snap.scroll_left).await;
 }
 
 pub async fn cm_goto_line(line_1: usize) {
@@ -94,10 +209,12 @@ pub async fn cm_goto_line(line_1: usize) {
         for (let i = 0; i < Math.min(lines.length, Math.max(1, line) - 1); i++) {
             pos += lines[i].length + 1;
         }
-        ta.focus();
+        try { ta.focus({ preventScroll: true }); } catch (e) { ta.focus(); }
         ta.setSelectionRange(pos, pos);
         const lh = parseFloat(getComputedStyle(ta).lineHeight) || 21;
         ta.scrollTop = Math.max(0, (line - 3) * lh);
+        const g = document.getElementById('line-gutter');
+        if (g) g.scrollTop = ta.scrollTop;
         "#,
     );
     let _ = eval.send(line_1 as i64);

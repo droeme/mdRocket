@@ -1,6 +1,6 @@
 [package]
 name = "markdown-editor"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Markdown Editor – Desktop-App von BirdSeed Software"
@@ -30,6 +30,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+winres = "0.1"
 
 [profile.release]
 lto = true

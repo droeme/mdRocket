@@ -1,5 +1,6 @@
 pub mod activity_bar;
 pub mod dialogs;
+pub mod drop;
 pub mod editor;
 pub mod preview;
 pub mod sidebar;

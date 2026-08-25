@@ -47,6 +47,84 @@ pub fn pick_folder() -> Option<PathBuf> {
     rfd::FileDialog::new().pick_folder()
 }
 
+pub fn pick_image() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter(
+            "Bilder",
+            &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "tif", "tiff", "avif"],
+        )
+        .add_filter("All", &["*"])
+        .pick_file()
+}
+
+/// Markdown destination for a local file, relative to the document folder when possible.
+pub fn markdown_rel_path(file: &Path, from_dir: Option<&Path>) -> String {
+    let file = dunce_like(file);
+    let Some(from) = from_dir.map(dunce_like) else {
+        return file.to_string_lossy().replace('\\', "/");
+    };
+    relative_from(&from, &file)
+}
+
+fn dunce_like(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn relative_from(from_dir: &Path, file: &Path) -> String {
+    let from: Vec<_> = from_dir.components().collect();
+    let to: Vec<_> = file.components().collect();
+    let mut i = 0;
+    while i < from.len() && i < to.len() && from[i] == to[i] {
+        i += 1;
+    }
+    if i == 0 {
+        return file.to_string_lossy().replace('\\', "/");
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for _ in i..from.len() {
+        parts.push("..".into());
+    }
+    for c in &to[i..] {
+        parts.push(c.as_os_str().to_string_lossy().into_owned());
+    }
+    if parts.is_empty() {
+        file.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.to_string_lossy().replace('\\', "/"))
+    } else {
+        parts.join("/")
+    }
+}
+
+pub fn md_link_dest(dest: &str) -> String {
+    let d = dest.replace('\\', "/");
+    if d.chars().any(|c| c.is_whitespace() || "()<>".contains(c)) {
+        format!("<{d}>")
+    } else {
+        d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_down_and_up() {
+        let from = Path::new(r"D:\_Workspace_\proj\docs");
+        let file = Path::new(r"D:\_Workspace_\proj\docs\img\a.png");
+        assert_eq!(relative_from(from, file), "img/a.png");
+        let file = Path::new(r"D:\_Workspace_\proj\photos\b.png");
+        assert_eq!(relative_from(from, file), "../photos/b.png");
+    }
+
+    #[test]
+    fn dest_wraps_spaces() {
+        assert_eq!(md_link_dest("a b.png"), "<a b.png>");
+        assert_eq!(md_link_dest("a.png"), "a.png");
+    }
+}
+
 pub fn pick_export(stem: &str, ext: &str, filter_name: &str) -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter(filter_name, &[ext])

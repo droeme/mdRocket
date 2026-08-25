@@ -25,6 +25,7 @@ pub struct Workspace {
     pub view_mode: ViewMode,
     pub sidebar_width: f32,
     pub split_ratio: f32,
+    pub md_files_only: bool,
 }
 
 impl Workspace {
@@ -36,6 +37,7 @@ impl Workspace {
             view_mode: cfg.view_mode,
             sidebar_width: cfg.sidebar_width,
             split_ratio: cfg.split_ratio.clamp(0.2, 0.8),
+            md_files_only: cfg.md_files_only,
         }
     }
 }

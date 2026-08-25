@@ -13,6 +13,7 @@ watch_path = ["src", "assets"]
 
 [bundle]
 name = "Markdown Editor"
+icon = ["assets/branding/icon.ico"]
 identifier = "com.birdseed.markdown-editor"
 publisher = "BirdSeed Software"
 copyright = "Copyright (c) BirdSeed Software / Thomas Wimmer"

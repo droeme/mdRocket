@@ -33,6 +33,7 @@ pub enum Command {
     Redo,
     NextTab,
     PrevTab,
+    ToggleMdOnly,
     Quit,
 }
 

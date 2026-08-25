@@ -1,4 +1,5 @@
 #![allow(non_snake_case)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod commands;
@@ -12,10 +13,16 @@ mod ui;
 mod version;
 
 use crate::markdown::render::url_to_path;
+use dioxus::desktop::tao::window::Icon;
 use dioxus::desktop::{Config, WindowBuilder};
 use dioxus::desktop::tao::dpi::LogicalSize;
 use std::borrow::Cow;
 use std::fs as stdfs;
+
+fn window_icon() -> Option<Icon> {
+    const RGBA: &[u8] = include_bytes!("../assets/branding/icon-64.rgba");
+    Icon::from_rgba(RGBA.to_vec(), 64, 64).ok()
+}
 
 fn main() {
     let css = include_str!("../assets/main.css");
@@ -26,7 +33,8 @@ fn main() {
             WindowBuilder::new()
                 .with_title(version::APP_NAME)
                 .with_inner_size(LogicalSize::new(1280.0, 800.0))
-                .with_min_inner_size(LogicalSize::new(900.0, 600.0)),
+                .with_min_inner_size(LogicalSize::new(900.0, 600.0))
+                .with_window_icon(window_icon()),
         )
         .with_custom_protocol("mdasset", |_webview_id, request| {
             serve_mdasset(request)

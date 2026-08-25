@@ -21,6 +21,8 @@ pub fn Sidebar(
     on_toggle_dir: EventHandler<PathBuf>,
     on_search: EventHandler<(String, bool, bool, bool)>,
     on_jump: EventHandler<(usize, usize)>,
+    md_files_only: bool,
+    on_toggle_md_only: EventHandler<()>,
 ) -> Element {
     let title = match mode {
         SidebarMode::Files => t(lang, "view.files"),
@@ -41,6 +43,14 @@ pub fn Sidebar(
             div { class: "sidebar-body",
                 match mode {
                     SidebarMode::Files => rsx! {
+                        label { class: "sidebar-filter",
+                            input {
+                                r#type: "checkbox",
+                                checked: md_files_only,
+                                onchange: move |_| on_toggle_md_only.call(()),
+                            }
+                            "{t(lang, \"files.md_only\")}"
+                        }
                         if tree.is_empty() {
                             div { class: "empty-state",
                                 "{t(lang, \"files.empty\")}"

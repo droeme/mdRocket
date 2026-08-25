@@ -37,6 +37,8 @@ pub struct AppConfig {
     pub split_ratio: f32,
     pub last_folder: Option<PathBuf>,
     pub last_files: Vec<PathBuf>,
+    #[serde(default)]
+    pub md_files_only: bool,
 }
 
 impl Default for AppConfig {
@@ -51,6 +53,7 @@ impl Default for AppConfig {
             split_ratio: 0.5,
             last_folder: None,
             last_files: Vec::new(),
+            md_files_only: false,
         }
     }
 }

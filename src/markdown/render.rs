@@ -120,7 +120,11 @@ fn rewrite_one(url: &str, base: &Path) -> String {
     }
 }
 
-fn path_to_url(path: &Path) -> String {
+pub fn mdasset_url(path: &Path) -> String {
+    format!("mdasset://{}", path_to_url(path))
+}
+
+pub fn path_to_url(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
     percent_encode(&s)
 }
