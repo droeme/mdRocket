@@ -14,7 +14,7 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
             if !hide_fmt {
                 div { class: "group",
                     ToolBtn {
-                        label: "▢▢".to_string(),
+                        label: "⧉".to_string(),
                         title: tip("view.split", "Ctrl+Shift+V"),
                         active: view == ViewMode::Split,
                         wide: false,
