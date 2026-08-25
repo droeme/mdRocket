@@ -1,4 +1,5 @@
 #![allow(non_snake_case)]
+#![allow(linker_messages)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -13,9 +14,9 @@ mod ui;
 mod version;
 
 use crate::markdown::render::url_to_path;
+use dioxus::desktop::tao::dpi::{LogicalSize, PhysicalPosition};
 use dioxus::desktop::tao::window::Icon;
 use dioxus::desktop::{Config, WindowBuilder};
-use dioxus::desktop::tao::dpi::LogicalSize;
 use std::borrow::Cow;
 use std::fs as stdfs;
 
@@ -26,19 +27,25 @@ fn window_icon() -> Option<Icon> {
 
 fn main() {
     let css = include_str!("../assets/main.css");
+    let saved = config::load();
+    let w = saved.window_w.clamp(900.0, 4000.0);
+    let h = saved.window_h.clamp(600.0, 3000.0);
+    let mut builder = WindowBuilder::new()
+        .with_title(version::APP_NAME)
+        .with_inner_size(LogicalSize::new(w, h))
+        .with_min_inner_size(LogicalSize::new(900.0, 600.0))
+        .with_window_icon(window_icon())
+        .with_maximized(saved.window_maximized);
+    if let (Some(x), Some(y)) = (saved.window_x, saved.window_y) {
+        if x > -2000 && y > -2000 && x < 8000 && y < 5000 {
+            builder = builder.with_position(PhysicalPosition::new(x, y));
+        }
+    }
     let cfg = Config::new()
         .with_menu(None)
         .with_custom_head(format!("<style>{css}</style>"))
-        .with_window(
-            WindowBuilder::new()
-                .with_title(version::APP_NAME)
-                .with_inner_size(LogicalSize::new(1280.0, 800.0))
-                .with_min_inner_size(LogicalSize::new(900.0, 600.0))
-                .with_window_icon(window_icon()),
-        )
-        .with_custom_protocol("mdasset", |_webview_id, request| {
-            serve_mdasset(request)
-        });
+        .with_window(builder)
+        .with_custom_protocol("mdasset", |_webview_id, request| serve_mdasset(request));
 
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(app::App);
 }

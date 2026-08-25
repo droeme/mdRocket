@@ -38,7 +38,22 @@ pub struct AppConfig {
     pub last_folder: Option<PathBuf>,
     pub last_files: Vec<PathBuf>,
     #[serde(default)]
-    pub md_files_only: bool,
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
+    #[serde(default = "default_window_w")]
+    pub window_w: f64,
+    #[serde(default = "default_window_h")]
+    pub window_h: f64,
+    #[serde(default)]
+    pub window_maximized: bool,
+}
+
+fn default_window_w() -> f64 {
+    1280.0
+}
+fn default_window_h() -> f64 {
+    800.0
 }
 
 impl Default for AppConfig {
@@ -48,18 +63,22 @@ impl Default for AppConfig {
             theme: Theme::Dark,
             sidebar_visible: true,
             sidebar_mode: SidebarMode::Files,
-            view_mode: ViewMode::Split,
+            view_mode: ViewMode::PreviewOnly,
             sidebar_width: 260.0,
             split_ratio: 0.5,
             last_folder: None,
             last_files: Vec::new(),
-            md_files_only: false,
+            window_x: None,
+            window_y: None,
+            window_w: default_window_w(),
+            window_h: default_window_h(),
+            window_maximized: false,
         }
     }
 }
 
 fn config_path() -> Option<PathBuf> {
-    let dirs = directories::ProjectDirs::from("com", "birdseed", "Markdown Editor")?;
+    let dirs = directories::ProjectDirs::from("com", "wimmer", "Markdown Rocket")?;
     Some(dirs.config_dir().join("config.json"))
 }
 

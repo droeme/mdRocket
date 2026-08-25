@@ -35,6 +35,7 @@ pub fn is_editable(path: &Path) -> bool {
     )
 }
 
+#[allow(dead_code)]
 pub fn is_markdown(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -68,24 +69,58 @@ pub fn is_image(path: &Path) -> bool {
     )
 }
 
-/// Hide non-markdown files. Directories are kept so the tree stays navigable.
-pub fn filter_markdown_only(nodes: &[FsNode]) -> Vec<FsNode> {
+/// Keep only `.md` / `.txt` files and folders that contain such files.
+#[allow(dead_code)]
+pub fn filter_notes_only(nodes: &[FsNode]) -> Vec<FsNode> {
     nodes
         .iter()
         .filter_map(|n| {
             if n.is_dir {
                 let mut c = n.clone();
                 if let Some(ch) = c.children.as_ref() {
-                    c.children = Some(filter_markdown_only(ch));
+                    let filtered = filter_notes_only(ch);
+                    if filtered.is_empty() && !dir_has_notes(&n.path) {
+                        return None;
+                    }
+                    c.children = Some(filtered);
+                } else if !dir_has_notes(&n.path) {
+                    return None;
                 }
                 Some(c)
-            } else if is_markdown(&n.path) {
+            } else if is_editable(&n.path) {
                 Some(n.clone())
             } else {
                 None
             }
         })
         .collect()
+}
+
+pub fn dir_has_notes(dir: &Path) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(p) = stack.pop() {
+        visited += 1;
+        if visited > 8000 {
+            return true;
+        }
+        let Ok(rd) = fs::read_dir(&p) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if is_hidden_dir(&name) || (name.starts_with('.') && name != ".gitignore") {
+                    continue;
+                }
+                stack.push(path);
+            } else if is_editable(&path) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -102,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn markdown_filter_keeps_dirs_drops_txt() {
+    fn notes_filter_keeps_txt_drops_images() {
         let nodes = vec![
             FsNode {
                 name: "src".into(),
@@ -130,12 +165,13 @@ mod tests {
                 children: Some(Vec::new()),
             },
         ];
-        let f = filter_markdown_only(&nodes);
-        assert_eq!(f.len(), 1);
+        let f = filter_notes_only(&nodes);
+        assert_eq!(f.len(), 2);
         assert_eq!(f[0].name, "src");
         let ch = f[0].children.as_ref().unwrap();
         assert_eq!(ch.len(), 1);
         assert_eq!(ch[0].name, "a.md");
+        assert_eq!(f[1].name, "note.txt");
     }
 }
 
@@ -152,6 +188,12 @@ pub fn read_dir_nodes(dir: &Path) -> Vec<FsNode> {
         }
         let is_dir = path.is_dir();
         if is_dir && is_hidden_dir(&name) {
+            continue;
+        }
+        if is_dir && !dir_has_notes(&path) {
+            continue;
+        }
+        if !is_dir && !is_editable(&path) {
             continue;
         }
         nodes.push(FsNode {

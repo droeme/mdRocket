@@ -17,9 +17,10 @@ use std::path::{Path, PathBuf};
 
 const APP_CSS: &str = include_str!("../assets/main.css");
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum PendingKind {
     Close(TabId),
+    CloseMany(Vec<TabId>),
     Quit,
 }
 
@@ -56,22 +57,16 @@ pub fn App() -> Element {
     let mut hist_idx = use_signal(|| -1isize);
     let mut applying_hist = use_signal(|| false);
     let mut saved_snap = use_signal(|| None::<ui::editor::SourceSnapshot>);
+    let mut suppress_tab_sync = use_signal(|| false);
+    let mut load_gen = use_signal(|| 0u32);
+    let mut search_hl = use_signal(String::new);
 
     use_hook(|| {
         let mut t = tabs.write();
-        t.ensure_one(crate::i18n::t(cfg.language, "untitled"));
-        if let Some(id) = t.active {
-            active_id.set(Some(id));
-            if let Some(doc) = t.active_doc() {
-                editor_text.set(doc.content.clone());
-            }
-        }
         if let Some(root) = workspace.read().root.clone() {
             tree.set(fs::tree::read_dir_nodes(&root));
         }
-        let initial = editor_text();
-        history.set(vec![initial]);
-        hist_idx.set(0);
+        workspace.write().view_mode = ViewMode::PreviewOnly;
         if !cfg.last_files.is_empty() {
             for p in &cfg.last_files {
                 if p.is_file() {
@@ -80,19 +75,30 @@ pub fn App() -> Element {
                     }
                 }
             }
-            if let Some(doc) = t.active_doc() {
-                active_id.set(Some(doc.id));
-                editor_text.set(doc.content.clone());
-            }
         }
+        if let Some(doc) = t.active_doc() {
+            active_id.set(Some(doc.id));
+            editor_text.set(doc.content.clone());
+        }
+        let initial = editor_text();
+        history.set(vec![initial]);
+        hist_idx.set(0);
     });
 
     use_effect(move || {
+        let _ = load_gen();
         let text = editor_text();
+        let bound = active_id();
+        if suppress_tab_sync() {
+            suppress_tab_sync.set(false);
+            return;
+        }
         tabs.with_mut(|t| {
-            if let Some(d) = t.active_doc_mut() {
-                if d.content != text {
-                    d.content.clone_from(&text);
+            if let Some(id) = bound {
+                if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                    if d.content != text {
+                        d.content.clone_from(&text);
+                    }
                 }
             }
         });
@@ -101,6 +107,19 @@ pub fn App() -> Element {
             return;
         }
         push_history(&mut history, &mut hist_idx, &text);
+    });
+
+    use_effect(move || {
+        let q = search_hl();
+        let view = workspace().view_mode;
+        let kind = match view {
+            ViewMode::PreviewOnly => "preview",
+            ViewMode::Wysiwyg => "wysiwyg",
+            ViewMode::Split => "",
+        };
+        spawn(async move {
+            ui::editor::apply_html_highlights_in(&q, kind).await;
+        });
     });
 
     let mut persist = move || {
@@ -114,13 +133,24 @@ pub fn App() -> Element {
         c.view_mode = w.view_mode;
         c.sidebar_width = w.sidebar_width;
         c.split_ratio = w.split_ratio;
-        c.md_files_only = w.md_files_only;
         c.last_folder = w.root.clone();
         c.last_files = tset
             .docs
             .iter()
             .filter_map(|d| d.path.clone())
             .collect();
+        let desktop = dioxus::desktop::window();
+        c.window_maximized = desktop.is_maximized();
+        let size = desktop.inner_size();
+        let scale = desktop.scale_factor();
+        if scale > 0.0 {
+            c.window_w = size.width as f64 / scale;
+            c.window_h = size.height as f64 / scale;
+        }
+        if let Ok(pos) = desktop.outer_position() {
+            c.window_x = Some(pos.x);
+            c.window_y = Some(pos.y);
+        }
         config::save(&c);
         config.set(c);
     };
@@ -135,10 +165,15 @@ pub fn App() -> Element {
     };
 
     let mut load_tab_into_editor = move |id: TabId| {
+        suppress_tab_sync.set(true);
+        load_gen.set(load_gen() + 1);
         tabs.with(|t| {
             if let Some(d) = t.docs.iter().find(|d| d.id == id) {
                 editor_text.set(d.content.clone());
                 active_id.set(Some(id));
+            } else {
+                editor_text.set(String::new());
+                active_id.set(None);
             }
         });
     };
@@ -165,6 +200,27 @@ pub fn App() -> Element {
                         editor_text.set(String::new());
                         active_id.set(None);
                     }
+                    persist();
+                }
+                PendingKind::CloseMany(ids) => {
+                    for id in &ids {
+                        let snapshot = tabs().docs.iter().find(|d| d.id == *id).cloned();
+                        if let Some(d) = snapshot {
+                            if let Some(p) = d.path {
+                                if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")) {
+                                    let _ = fs::io::write_text(&p, &d.content);
+                                }
+                            }
+                        }
+                    }
+                    tabs.write().close_ids(&ids);
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                    persist();
                 }
                 PendingKind::Quit => {
                     persist();
@@ -217,6 +273,11 @@ pub fn App() -> Element {
         if let Ok(text) = fs::io::read_text(&path) {
             let id = tabs.write().open_path(&path, text);
             load_tab_into_editor(id);
+            if let Some(parent) = path.parent() {
+                let folder = parent.to_path_buf();
+                tree.set(fs::tree::read_dir_nodes(&folder));
+                workspace.write().root = Some(folder);
+            }
             persist();
         }
     };
@@ -246,7 +307,12 @@ pub fn App() -> Element {
                 });
             }
             Command::Save => {
-                do_save(false, false);
+                let force_as = tabs()
+                    .active_doc()
+                    .and_then(|d| d.path.as_ref())
+                    .and_then(|p| p.extension())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+                do_save(force_as, false);
             }
             Command::SaveAs => {
                 do_save(true, false);
@@ -278,6 +344,55 @@ pub fn App() -> Element {
                     applying_hist.set(true);
                     history.set(vec![String::new()]);
                     hist_idx.set(0);
+                }
+                persist();
+            }
+            Command::CloseAll { force } => {
+                flush_editor_to_tab();
+                if close_many_now(tabs().ids_to_close_all(), force, tabs, pending, dialog, config().language) {
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                    persist();
+                }
+            }
+            Command::CloseOthers { id, force } => {
+                flush_editor_to_tab();
+                if close_many_now(tabs().ids_to_close_others(id), force, tabs, pending, dialog, config().language) {
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                    persist();
+                }
+            }
+            Command::CloseLeft { id, force } => {
+                flush_editor_to_tab();
+                if close_many_now(tabs().ids_to_close_left(id), force, tabs, pending, dialog, config().language) {
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                    persist();
+                }
+            }
+            Command::CloseRight { id, force } => {
+                flush_editor_to_tab();
+                if close_many_now(tabs().ids_to_close_right(id), force, tabs, pending, dialog, config().language) {
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                    persist();
                 }
             }
             Command::ActivateTab(id) => {
@@ -384,7 +499,7 @@ pub fn App() -> Element {
                 if view == ViewMode::Wysiwyg {
                     spawn(async move {
                         let (cmd, val) = wysiwyg_cmd(&action);
-                        ui::editor::wysiwyg_exec(cmd, val).await;
+                        ui::editor::wysiwyg_exec(&cmd, &val).await;
                     });
                     return;
                 }
@@ -418,10 +533,6 @@ pub fn App() -> Element {
                     cursor.set((l, c));
                 });
             }
-            Command::ToggleMdOnly => {
-                workspace.write().md_files_only = !workspace().md_files_only;
-                persist();
-            }
             Command::ToggleSidebar => {
                 workspace.write().sidebar_visible = !workspace().sidebar_visible;
                 persist();
@@ -435,6 +546,7 @@ pub fn App() -> Element {
                     w.sidebar_visible = true;
                 }
                 workspace.set(w);
+                search_hl.set(String::new());
                 persist();
             }
             Command::SetViewMode(mode) => {
@@ -463,16 +575,21 @@ pub fn App() -> Element {
             }
             Command::FindInFile | Command::FindReplaceInFile => {
                 find_open.set(true);
-                spawn(async {
-                    ui::editor::focus_find().await;
-                });
+                search_hl.set(find_query());
             }
             Command::WorkspaceSearch => {
                 workspace.write().sidebar_mode = SidebarMode::Search;
                 workspace.write().sidebar_visible = true;
             }
+            Command::ClearSearch => {
+                search_query.set(String::new());
+                search_hits.set(Vec::new());
+                search_hl.set(String::new());
+                find_open.set(false);
+                find_query.set(String::new());
+            }
             Command::ExportHtml => export_current(&tabs(), &editor_text(), false),
-            Command::ExportPdf => {}
+            Command::ExportPdf => export_current(&tabs(), &editor_text(), true),
             Command::SetTheme(th) => {
                 config.write().theme = th;
                 persist();
@@ -482,7 +599,6 @@ pub fn App() -> Element {
                 persist();
             }
             Command::JumpTo { line, byte: _ } => {
-                workspace.write().view_mode = ViewMode::Split;
                 spawn(async move {
                     ui::editor::cm_goto_line(line).await;
                 });
@@ -531,7 +647,45 @@ pub fn App() -> Element {
             class: "app-root {theme.css_class()}",
             tabindex: "0",
             style: "--sidebar-w: {sidebar_w}px; --split-pct: {split_pct}%",
-            onkeydown: move |e| handle_key(&e, on_cmd),
+            onkeydown: move |e| {
+                if matches!(e.key(), Key::Escape) {
+                    e.prevent_default();
+                    find_open.set(false);
+                    search_hl.set(String::new());
+                    return;
+                }
+                handle_key(&e, on_cmd);
+            },
+            ondragover: move |e| e.prevent_default(),
+            ondrop: move |e| {
+                e.prevent_default();
+                let paths = ui::drop::dropped_paths(&e);
+                let notes: Vec<PathBuf> = paths
+                    .iter()
+                    .filter(|p| fs::tree::is_editable(p))
+                    .cloned()
+                    .collect();
+                let images: Vec<PathBuf> = paths
+                    .iter()
+                    .filter(|p| fs::tree::is_image(p))
+                    .cloned()
+                    .collect();
+                for p in notes {
+                    open_path(p);
+                }
+                if !images.is_empty() {
+                    apply_image_paths(
+                        images,
+                        &mut editor_text,
+                        &mut tabs,
+                        &mut history,
+                        &mut hist_idx,
+                        &mut saved_snap,
+                        &mut cursor,
+                        workspace(),
+                    );
+                }
+            },
             onclick: move |_| menu_open.set(None),
             onmouseup: move |_| drag.set(DragMode::None),
             onmousemove: move |e| {
@@ -561,16 +715,10 @@ pub fn App() -> Element {
                         mode: w.sidebar_mode,
                         lang,
                         folder_label: w.root.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
-                        tree: if w.md_files_only {
-                            fs::tree::filter_markdown_only(&tree())
-                        } else {
-                            tree()
-                        },
+                        tree: tree(),
                         outline,
                         search_query: search_query(),
                         search_hits: search_hits(),
-                        md_files_only: w.md_files_only,
-                        on_toggle_md_only: move |_| on_cmd(Command::ToggleMdOnly),
                         on_cmd,
                         on_open_path: move |p| open_path(p),
                         on_toggle_dir: move |p: PathBuf| {
@@ -578,6 +726,7 @@ pub fn App() -> Element {
                         },
                         on_search: move |(q, case_s, regex, md_only): (String, bool, bool, bool)| {
                             search_query.set(q.clone());
+                            search_hl.set(q.clone());
                             if let Some(root) = workspace().root.clone() {
                                 match fs::search::search_workspace(&root, &q, case_s, regex, md_only, 500, 2000) {
                                     Ok(hits) => search_hits.set(hits),
@@ -588,6 +737,17 @@ pub fn App() -> Element {
                             }
                         },
                         on_jump: move |(line, byte)| on_cmd(Command::JumpTo { line, byte }),
+                        on_open_hit: move |hit: SearchHit| {
+                            search_hl.set(search_query());
+                            open_path(hit.path.clone());
+                            let text = editor_text();
+                            let a = byte_to_utf16(&text, hit.start);
+                            let b = byte_to_utf16(&text, hit.end);
+                            spawn(async move {
+                                ui::editor::set_cm_selection(a, b).await;
+                            });
+                        },
+                        on_clear_search: move |_| on_cmd(Command::ClearSearch),
                     }
                     div {
                         class: "sidebar-resizer",
@@ -605,11 +765,15 @@ pub fn App() -> Element {
                             query: find_query(),
                             index: find_idx(),
                             total: fs::search::find_in_text(&text, &find_query(), false).len(),
-                            on_query: move |q| {
-                                find_query.set(q);
+                            on_query: move |q: String| {
+                                find_query.set(q.clone());
+                                search_hl.set(q);
                                 find_idx.set(0);
                             },
-                            on_close: move |_| find_open.set(false),
+                            on_close: move |_| {
+                                find_open.set(false);
+                                search_hl.set(String::new());
+                            },
                             on_next: move |_| {
                                 let hits = fs::search::find_in_text(&editor_text(), &find_query(), false);
                                 if hits.is_empty() { return; }
@@ -668,11 +832,13 @@ pub fn App() -> Element {
                                         workspace(),
                                     );
                                 },
+                                div { class: "pane-watermark", "{t(lang, \"pane.source\")}" }
                                 ui::editor::SourceEditor {
                                     key: "{active_id():?}",
                                     value: editor_text,
                                     theme,
                                     lang,
+                                    highlight: search_hl(),
                                 }
                             }
                             div {
@@ -699,6 +865,7 @@ pub fn App() -> Element {
                             ui::wysiwyg::WysiwygPane {
                                 key: "{wysiwyg_gen()}",
                                 html: wysiwyg_seed(),
+                                label: t(lang, "pane.wysiwyg").to_string(),
                                 on_drop_files: move |e: DragEvent| {
                                     let paths = dropped_image_paths(&e);
                                     apply_image_paths(
@@ -727,7 +894,7 @@ pub fn App() -> Element {
                                 }
                             }
                         } else {
-                            ui::preview::Preview { html }
+                            ui::preview::Preview { html, label: t(lang, if w.view_mode == ViewMode::PreviewOnly { "pane.display" } else { "pane.preview" }).to_string() }
                         }
                     }
                     }
@@ -760,6 +927,16 @@ pub fn App() -> Element {
                                     }
                                 });
                                 on_cmd(Command::CloseTab { id, force: true });
+                            }
+                            PendingKind::CloseMany(ids) => {
+                                tabs.write().close_ids(&ids);
+                                if let Some(doc) = tabs().active_doc() {
+                                    load_tab_into_editor(doc.id);
+                                } else {
+                                    editor_text.set(String::new());
+                                    active_id.set(None);
+                                }
+                                persist();
                             }
                             PendingKind::Quit => {
                                 persist();
@@ -801,6 +978,32 @@ pub fn App() -> Element {
             }
         }
     }
+}
+
+fn close_many_now(
+    ids: Vec<TabId>,
+    force: bool,
+    mut tabs: Signal<TabSet>,
+    mut pending: Signal<Option<PendingKind>>,
+    mut dialog: Signal<Option<Dialog>>,
+    lang: Lang,
+) -> bool {
+    if ids.is_empty() {
+        return false;
+    }
+    let dirty = tabs()
+        .docs
+        .iter()
+        .any(|d| ids.contains(&d.id) && d.is_dirty());
+    if dirty && !force {
+        pending.set(Some(PendingKind::CloseMany(ids)));
+        dialog.set(Some(Dialog::Unsaved {
+            message: t(lang, "dlg.save_body").to_string(),
+        }));
+        return false;
+    }
+    tabs.write().close_ids(&ids);
+    true
 }
 
 fn preview_html(tabs: &TabSet, text: &str, workspace_root: Option<&Path>) -> String {
@@ -1034,28 +1237,53 @@ fn apply_image_paths(
     });
 }
 
-fn wysiwyg_cmd(action: &FormatAction) -> (&'static str, &'static str) {
+fn wysiwyg_cmd(action: &FormatAction) -> (String, String) {
     match action {
-        FormatAction::WrapInline { prefix, .. } if *prefix == "**" => ("bold", ""),
-        FormatAction::WrapInline { prefix, .. } if *prefix == "*" => ("italic", ""),
-        FormatAction::WrapInline { prefix, .. } if *prefix == "~~" => ("strikeThrough", ""),
+        FormatAction::WrapInline { prefix, .. } if *prefix == "**" => ("bold".into(), String::new()),
+        FormatAction::WrapInline { prefix, .. } if *prefix == "*" => ("italic".into(), String::new()),
+        FormatAction::WrapInline { prefix, .. } if *prefix == "~~" => ("strikeThrough".into(), String::new()),
+        FormatAction::WrapInline { prefix, .. } if *prefix == "`" => {
+            ("insertHTML".into(), "<code>code</code>".into())
+        }
+        FormatAction::WrapBlock { .. } => {
+            ("insertHTML".into(), "<pre><code></code></pre>".into())
+        }
         FormatAction::PrefixLines { prefix } => match prefix {
-            crate::markdown::wrap::LinePrefix::Heading(1) => ("formatBlock", "H1"),
-            crate::markdown::wrap::LinePrefix::Heading(2) => ("formatBlock", "H2"),
-            crate::markdown::wrap::LinePrefix::Heading(3) => ("formatBlock", "H3"),
-            crate::markdown::wrap::LinePrefix::Quote => ("formatBlock", "BLOCKQUOTE"),
-            crate::markdown::wrap::LinePrefix::Bullet => ("insertUnorderedList", ""),
-            crate::markdown::wrap::LinePrefix::Ordered => ("insertOrderedList", ""),
-            _ => ("insertText", ""),
+            crate::markdown::wrap::LinePrefix::Heading(n) => {
+                ("formatBlock".into(), format!("<h{n}>"))
+            }
+            crate::markdown::wrap::LinePrefix::Quote => ("formatBlock".into(), "<blockquote>".into()),
+            crate::markdown::wrap::LinePrefix::Bullet => ("insertUnorderedList".into(), String::new()),
+            crate::markdown::wrap::LinePrefix::Ordered => ("insertOrderedList".into(), String::new()),
+            crate::markdown::wrap::LinePrefix::Task => (
+                "insertHTML".into(),
+                "<ul><li><input type=\"checkbox\"> </li></ul>".into(),
+            ),
         },
-        _ => ("insertText", ""),
+        FormatAction::Snippet(kind) => match kind {
+            crate::commands::SnippetKind::Table => (
+                "insertHTML".into(),
+                "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td></td><td></td></tr></tbody></table>".into(),
+            ),
+            crate::commands::SnippetKind::Hr => ("insertHTML".into(), "<hr>".into()),
+            crate::commands::SnippetKind::Footnote => ("insertText".into(), "[^1]".into()),
+            crate::commands::SnippetKind::Timestamp => {
+                let ts = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+                ("insertText".into(), ts)
+            }
+            crate::commands::SnippetKind::DefList => (
+                "insertHTML".into(),
+                "<dl><dt>Term</dt><dd>Definition</dd></dl>".into(),
+            ),
+            crate::commands::SnippetKind::Link | crate::commands::SnippetKind::Image => {
+                ("insertText".into(), String::new())
+            }
+        },
+        FormatAction::WrapInline { .. } => ("insertText".into(), String::new()),
     }
 }
 
 fn export_current(tabs: &TabSet, text: &str, pdf: bool) {
-    if pdf {
-        return;
-    }
     let title = tabs
         .active_doc()
         .map(|d| d.title("document"))
@@ -1065,9 +1293,16 @@ fn export_current(tabs: &TabSet, text: &str, pdf: bool) {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document".into());
     let base = tabs.active_doc().and_then(|d| d.base_dir());
+    let md = text.to_string();
     let html = standalone_html(text, &title, base);
     spawn(async move {
-        if let Some(path) = fs::io::pick_export(&stem, "html", "HTML").await {
+        if pdf {
+            if let Some(path) = fs::io::pick_export(&stem, "pdf", "PDF").await {
+                if let Err(err) = crate::export::pdf::write_pdf(&path, &md, &stem) {
+                    let _ = err;
+                }
+            }
+        } else if let Some(path) = fs::io::pick_export(&stem, "html", "HTML").await {
             let _ = std::fs::write(&path, html);
         }
     });
@@ -1106,6 +1341,8 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
         ("s", true, false) => Some(Command::SaveAs),
         ("s", false, false) => Some(Command::Save),
         ("w", true, false) => Some(Command::SetViewMode(ViewMode::Wysiwyg)),
+        ("v", true, false) => Some(Command::SetViewMode(ViewMode::Split)),
+        ("e", false, false) => Some(Command::ExportPdf),
         ("w", false, false) => Some(Command::CloseTab {
             id: TabId(uuid::Uuid::nil()),
             force: false,
@@ -1196,6 +1433,10 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
                 {item("cmd.save_as", "Ctrl+Shift+S", Command::SaveAs)}
                 div { class: "sep" }
                 {item("cmd.export_html", "", Command::ExportHtml)}
+                {item("cmd.export_pdf", "Ctrl+E", Command::ExportPdf)}
+                div { class: "sep" }
+                {item("cmd.close_tab", "Ctrl+W", Command::CloseTab { id: TabId(uuid::Uuid::nil()), force: false })}
+                {item("cmd.close_all", "", Command::CloseAll { force: false })}
                 div { class: "sep" }
                 {item("cmd.quit", "", Command::Quit)}
             }
@@ -1207,11 +1448,31 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
             Menu { lang, id: "insert", title: "menu.insert", open,
                 {item("fmt.bold", "Ctrl+B", Command::Format(FormatAction::WrapInline { prefix: "**", suffix: "**" }))}
                 {item("fmt.italic", "Ctrl+I", Command::Format(FormatAction::WrapInline { prefix: "*", suffix: "*" }))}
+                {item("fmt.strike", "Ctrl+Shift+X", Command::Format(FormatAction::WrapInline { prefix: "~~", suffix: "~~" }))}
+                {item("fmt.quote", "Ctrl+Q", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Quote }))}
+                {item("fmt.code", "Ctrl+`", Command::Format(FormatAction::WrapInline { prefix: "`", suffix: "`" }))}
+                {item("fmt.codeblock", "Ctrl+K", Command::Format(FormatAction::WrapBlock { fence: "```" }))}
+                div { class: "sep" }
+                {item("fmt.h1", "Ctrl+1", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Heading(1) }))}
+                {item("fmt.h2", "Ctrl+2", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Heading(2) }))}
+                {item("fmt.h3", "Ctrl+3", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Heading(3) }))}
+                {item("fmt.h4", "Ctrl+4", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Heading(4) }))}
+                {item("fmt.h5", "Ctrl+5", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Heading(5) }))}
+                {item("fmt.h6", "Ctrl+6", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Heading(6) }))}
+                div { class: "sep" }
                 {item("fmt.link", "Ctrl+L", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Link)))}
+                {item("fmt.image", "Ctrl+Shift+I", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Image)))}
+                {item("fmt.ul", "Ctrl+U", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Bullet }))}
+                {item("fmt.ol", "Ctrl+Shift+0", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Ordered }))}
+                {item("fmt.task", "Ctrl+Shift+T", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Task }))}
+                {item("fmt.hr", "Ctrl+Shift+H", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Hr)))}
                 {item("fmt.table", "Ctrl+Shift+K", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Table)))}
+                {item("fmt.footnote", "Ctrl+Alt+F", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Footnote)))}
+                {item("fmt.timestamp", "Ctrl+Shift+D", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Timestamp)))}
+                {item("fmt.deflist", "", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::DefList)))}
             }
             Menu { lang, id: "view", title: "menu.view", open,
-                {item("view.split", "", Command::SetViewMode(ViewMode::Split))}
+                {item("view.split", "Ctrl+Shift+V", Command::SetViewMode(ViewMode::Split))}
                 {item("view.preview", "Ctrl+Shift+P", Command::SetViewMode(ViewMode::PreviewOnly))}
                 {item("view.wysiwyg", "Ctrl+Shift+W", Command::SetViewMode(ViewMode::Wysiwyg))}
                 div { class: "sep" }
@@ -1291,8 +1552,16 @@ fn FindBar(
                 r#type: "text",
                 value: "{query}",
                 placeholder: t(lang, "search.placeholder"),
+                onmounted: move |_| {
+                    spawn(async {
+                        ui::editor::focus_find().await;
+                    });
+                },
                 oninput: move |e| on_query.call(e.value()),
-                onkeydown: move |e| if e.key() == Key::Enter { on_next.call(()); },
+                onkeydown: move |e| {
+                    if e.key() == Key::Enter { on_next.call(()); }
+                    if e.key() == Key::Escape { on_close.call(()); }
+                },
             }
             span { "{pos}/{total}" }
             button { onclick: move |_| on_prev.call(()), "{t(lang, \"dlg.prev\")}" }

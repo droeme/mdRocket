@@ -119,11 +119,36 @@ pub fn prefix_lines(text: &str, start: usize, end: usize, kind: LinePrefix) -> W
 
     let replaced = out_lines.join("\n");
     let new_text = format!("{}{}{}", &text[..line_start], replaced, &text[line_end..]);
+    let caret = line_start + caret_after_marker(out_lines.first().map(String::as_str).unwrap_or(""));
     WrapResult {
         text: new_text,
-        selection_start: line_start,
-        selection_end: line_start + replaced.len(),
+        selection_start: caret,
+        selection_end: caret,
     }
+}
+
+fn caret_after_marker(line: &str) -> usize {
+    let trimmed = line.trim_start();
+    let lead = line.len() - trimmed.len();
+    if let (Some(n), _) = heading_level(trimmed) {
+        return lead + n as usize + 1;
+    }
+    const MARKERS: &[&str] = &["- [ ] ", "- [x] ", "- [X] ", "> ", "- ", "* ", "+ "];
+    for m in MARKERS {
+        if let Some(rest) = trimmed.strip_prefix(m) {
+            let _ = rest;
+            return lead + m.len();
+        }
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1] == b' ' {
+        return lead + i + 2;
+    }
+    lead
 }
 
 fn apply_heading(line: &str, level: u8, all_same: &mut bool) -> String {
@@ -159,8 +184,8 @@ fn toggle_prefix(line: &str, prefix: &str) -> String {
     let leading = &line[..line.len() - trimmed.len()];
     if let Some(rest) = trimmed.strip_prefix(prefix) {
         format!("{leading}{rest}")
-    } else if line.trim().is_empty() {
-        line.to_string()
+    } else if trimmed.is_empty() {
+        format!("{leading}{prefix}")
     } else {
         format!("{leading}{prefix}{trimmed}")
     }
@@ -168,10 +193,10 @@ fn toggle_prefix(line: &str, prefix: &str) -> String {
 
 fn toggle_list(line: &str, prefix: &str) -> String {
     let trimmed = line.trim_start();
-    if trimmed.is_empty() {
-        return line.to_string();
-    }
     let leading = &line[..line.len() - trimmed.len()];
+    if trimmed.is_empty() {
+        return format!("{leading}{prefix}");
+    }
     if let Some(rest) = strip_list_marker(trimmed) {
         if trimmed.starts_with(prefix) {
             format!("{leading}{rest}")
@@ -217,6 +242,7 @@ pub fn insert_snippet(text: &str, start: usize, end: usize, snippet: &str, selec
     }
 }
 
+#[allow(dead_code)]
 pub fn link_snippet(selected: &str) -> (&'static str, usize, usize) {
     if selected.is_empty() {
         ("[text](url)", 1, 4)
@@ -259,6 +285,7 @@ pub fn line_col_at(text: &str, byte: usize) -> (usize, usize) {
     (line, col)
 }
 
+#[allow(dead_code)]
 pub fn byte_at_line(text: &str, line_1: usize) -> usize {
     if line_1 <= 1 {
         return 0;
@@ -300,19 +327,32 @@ mod tests {
     fn heading_replace_and_toggle() {
         let r = prefix_lines("Hello", 0, 5, LinePrefix::Heading(2));
         assert_eq!(r.text, "## Hello");
+        assert_eq!(r.selection_start, 3);
+        assert_eq!(r.selection_end, 3);
         let r2 = prefix_lines(&r.text, 0, r.text.len(), LinePrefix::Heading(2));
         assert_eq!(r2.text, "Hello");
         let r3 = prefix_lines("## Hello", 0, 8, LinePrefix::Heading(3));
         assert_eq!(r3.text, "### Hello");
+        let empty = prefix_lines("", 0, 0, LinePrefix::Heading(1));
+        assert_eq!(empty.text, "# ");
+        assert_eq!(empty.selection_start, 2);
     }
 
     #[test]
     fn list_prefix_multiline() {
         let src = "a\nb\n\nc";
         let r = prefix_lines(src, 0, src.len(), LinePrefix::Bullet);
-        assert_eq!(r.text, "- a\n- b\n\n- c");
+        assert_eq!(r.text, "- a\n- b\n- \n- c");
         let r2 = prefix_lines(&r.text, 0, r.text.len(), LinePrefix::Bullet);
         assert_eq!(r2.text, "a\nb\n\nc");
+    }
+
+    #[test]
+    fn bullet_on_empty_inserts_marker() {
+        let r = prefix_lines("", 0, 0, LinePrefix::Bullet);
+        assert_eq!(r.text, "- ");
+        assert_eq!(r.selection_start, 2);
+        assert_eq!(r.selection_end, 2);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 #[component]
 pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Element {
     let untitled = t(lang, "untitled");
+    let mut menu = use_signal(|| None::<TabId>);
     rsx! {
         div { class: "tabstrip",
             for doc in tabs.docs.iter() {
@@ -15,10 +16,19 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                     let active = tabs.active == Some(id);
                     let title = doc.title(untitled);
                     let dirty = doc.is_dirty();
+                    let open = menu() == Some(id);
                     rsx! {
                         div {
                             class: if active { "tab active" } else { "tab" },
-                            onclick: move |_| on_cmd.call(Command::ActivateTab(id)),
+                            onclick: move |_| {
+                                menu.set(None);
+                                on_cmd.call(Command::ActivateTab(id));
+                            },
+                            oncontextmenu: move |e| {
+                                e.prevent_default();
+                                e.stop_propagation();
+                                menu.set(Some(id));
+                            },
                             span { class: "name", title: "{title}", "{title}" }
                             if dirty {
                                 span { class: "dirty", "•" }
@@ -27,9 +37,21 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                                 class: "x",
                                 onclick: move |e| {
                                     e.stop_propagation();
+                                    menu.set(None);
                                     on_cmd.call(Command::CloseTab { id, force: false });
                                 },
                                 "×"
+                            }
+                            if open {
+                                div {
+                                    class: "tab-menu",
+                                    onclick: move |e| e.stop_propagation(),
+                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseTab { id, force: false }); }, "{t(lang, \"cmd.close_tab\")}" }
+                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseOthers { id, force: false }); }, "{t(lang, \"cmd.close_others\")}" }
+                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseLeft { id, force: false }); }, "{t(lang, \"cmd.close_left\")}" }
+                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseRight { id, force: false }); }, "{t(lang, \"cmd.close_right\")}" }
+                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseAll { force: false }); }, "{t(lang, \"cmd.close_all\")}" }
+                                }
                             }
                         }
                     }
@@ -39,9 +61,15 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                 onclick: move |_| on_cmd.call(Command::NewTab),
                 "+"
             }
+            div { class: "tabstrip-spacer" }
+            if !tabs.docs.is_empty() {
+                button {
+                    class: "tab-add",
+                    title: t(lang, "cmd.close_all"),
+                    onclick: move |_| on_cmd.call(Command::CloseAll { force: false }),
+                    "× {t(lang, \"cmd.close_all\")}"
+                }
+            }
         }
     }
 }
-
-#[allow(dead_code)]
-fn _id(_: TabId) {}

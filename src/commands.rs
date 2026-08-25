@@ -14,6 +14,10 @@ pub enum Command {
     Save,
     SaveAs,
     CloseTab { id: TabId, force: bool },
+    CloseAll { force: bool },
+    CloseOthers { id: TabId, force: bool },
+    CloseLeft { id: TabId, force: bool },
+    CloseRight { id: TabId, force: bool },
     ActivateTab(TabId),
     Format(FormatAction),
     ToggleSidebar,
@@ -22,7 +26,7 @@ pub enum Command {
     FindInFile,
     FindReplaceInFile,
     WorkspaceSearch,
-    #[allow(dead_code)]
+    ClearSearch,
     ExportPdf,
     ExportHtml,
     SetTheme(Theme),
@@ -34,7 +38,6 @@ pub enum Command {
     Redo,
     NextTab,
     PrevTab,
-    ToggleMdOnly,
     Quit,
 }
 

@@ -1,13 +1,16 @@
 [package]
-name = "markdown-editor"
-version = "0.1.4"
+name = "markdown-rocket"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Markdown Editor – Desktop-App von BirdSeed Software"
+description = "Markdown Rocket – Desktop-Markdown-Editor"
 authors = ["Thomas Wimmer"]
 license = "MIT"
-repository = "https://github.com/birdseed-software/markdown-editor"
 build = "build.rs"
+
+[[bin]]
+name = "MarkdownRocket"
+path = "src/main.rs"
 
 [dependencies]
 ammonia = "4"

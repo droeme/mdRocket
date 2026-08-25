@@ -33,9 +33,8 @@ pub async fn pick_save_file(suggested: Option<PathBuf>) -> Option<PathBuf> {
         .add_filter("Markdown", &["md", "markdown"])
         .add_filter("All", &["*"]);
     if let Some(p) = suggested {
-        if let Some(name) = p.file_name() {
-            dlg = dlg.set_file_name(name.to_string_lossy());
-        }
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
+        dlg = dlg.set_file_name(format!("{name}.md"));
         if let Some(parent) = p.parent() {
             dlg = dlg.set_directory(parent);
         }

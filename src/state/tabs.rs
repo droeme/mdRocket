@@ -57,6 +57,34 @@ impl TabSet {
         }
     }
 
+    pub fn close_ids(&mut self, ids: &[TabId]) {
+        for id in ids {
+            self.close(*id);
+        }
+    }
+
+    pub fn ids_to_close_all(&self) -> Vec<TabId> {
+        self.docs.iter().map(|d| d.id).collect()
+    }
+
+    pub fn ids_to_close_others(&self, id: TabId) -> Vec<TabId> {
+        self.docs.iter().filter(|d| d.id != id).map(|d| d.id).collect()
+    }
+
+    pub fn ids_to_close_left(&self, id: TabId) -> Vec<TabId> {
+        match self.docs.iter().position(|d| d.id == id) {
+            Some(idx) => self.docs[..idx].iter().map(|d| d.id).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn ids_to_close_right(&self, id: TabId) -> Vec<TabId> {
+        match self.docs.iter().position(|d| d.id == id) {
+            Some(idx) => self.docs[idx + 1..].iter().map(|d| d.id).collect(),
+            None => Vec::new(),
+        }
+    }
+
     pub fn next(&mut self) {
         if self.docs.is_empty() {
             return;
@@ -81,6 +109,7 @@ impl TabSet {
         self.active = Some(self.docs[prev].id);
     }
 
+    #[allow(dead_code)]
     pub fn ensure_one(&mut self, untitled_label: &str) {
         if self.docs.is_empty() {
             self.new_untitled(untitled_label);

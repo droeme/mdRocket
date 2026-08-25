@@ -21,8 +21,8 @@ pub fn Sidebar(
     on_toggle_dir: EventHandler<PathBuf>,
     on_search: EventHandler<(String, bool, bool, bool)>,
     on_jump: EventHandler<(usize, usize)>,
-    md_files_only: bool,
-    on_toggle_md_only: EventHandler<()>,
+    on_open_hit: EventHandler<SearchHit>,
+    on_clear_search: EventHandler<()>,
 ) -> Element {
     let title = match mode {
         SidebarMode::Files => t(lang, "view.files"),
@@ -34,23 +34,21 @@ pub fn Sidebar(
             div { class: "sidebar-header",
                 span { "{title}" }
                 if mode == SidebarMode::Files {
-                    button { title: t(lang, "cmd.open_folder"),
+                    button { class: "folder-btn", title: t(lang, "cmd.open_folder"),
                         onclick: move |_| on_cmd.call(Command::OpenFolder),
-                        "…"
+                        "📁"
+                    }
+                }
+                if mode == SidebarMode::Search {
+                    button { class: "folder-btn", title: t(lang, "search.clear"),
+                        onclick: move |_| on_clear_search.call(()),
+                        "{t(lang, \"search.clear\")}"
                     }
                 }
             }
             div { class: "sidebar-body",
                 match mode {
                     SidebarMode::Files => rsx! {
-                        label { class: "sidebar-filter",
-                            input {
-                                r#type: "checkbox",
-                                checked: md_files_only,
-                                onchange: move |_| on_toggle_md_only.call(()),
-                            }
-                            "{t(lang, \"files.md_only\")}"
-                        }
                         if tree.is_empty() {
                             div { class: "empty-state",
                                 "{t(lang, \"files.empty\")}"
@@ -74,7 +72,7 @@ pub fn Sidebar(
                             hits: search_hits,
                             has_folder: !folder_label.is_empty(),
                             on_search,
-                            on_open_hit: on_open_path,
+                            on_open_hit,
                         }
                     },
                 }
@@ -159,7 +157,7 @@ fn SearchPanel(
     hits: Vec<SearchHit>,
     has_folder: bool,
     on_search: EventHandler<(String, bool, bool, bool)>,
-    on_open_hit: EventHandler<PathBuf>,
+    on_open_hit: EventHandler<SearchHit>,
 ) -> Element {
     let mut q = use_signal(|| query);
     let mut case_s = use_signal(|| false);
@@ -178,9 +176,18 @@ fn SearchPanel(
                     }
                 }
             }
-            label { input { r#type: "checkbox", checked: case_s(), onchange: move |_| case_s.set(!case_s()) } "{t(lang, \"search.case\")}" }
-            label { input { r#type: "checkbox", checked: regex(), onchange: move |_| regex.set(!regex()) } "{t(lang, \"search.regex\")}" }
-            label { input { r#type: "checkbox", checked: all_files(), onchange: move |_| all_files.set(!all_files()) } "{t(lang, \"search.all_files\")}" }
+            label { class: "search-opt",
+                span { "{t(lang, \"search.case\")}" }
+                input { r#type: "checkbox", checked: case_s(), onchange: move |_| case_s.set(!case_s()) }
+            }
+            label { class: "search-opt",
+                span { "{t(lang, \"search.regex\")}" }
+                input { r#type: "checkbox", checked: regex(), onchange: move |_| regex.set(!regex()) }
+            }
+            label { class: "search-opt",
+                span { "{t(lang, \"search.all_files\")}" }
+                input { r#type: "checkbox", checked: all_files(), onchange: move |_| all_files.set(!all_files()) }
+            }
             button { class: "wide",
                 onclick: move |_| on_search.call((q(), case_s(), regex(), !all_files())),
                 "{t(lang, \"view.search\")}"
@@ -192,11 +199,11 @@ fn SearchPanel(
             }
             for hit in hits.iter() {
                 {
-                    let p = hit.path.clone();
+                    let h = hit.clone();
                     rsx! {
                         div {
                             class: "search-hit",
-                            onclick: move |_| on_open_hit.call(p.clone()),
+                            onclick: move |_| on_open_hit.call(h.clone()),
                             div { class: "path", "{hit.path.display()}:{hit.line}" }
                             div { class: "ex", "{hit.excerpt}" }
                         }

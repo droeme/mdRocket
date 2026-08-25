@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 pub struct SearchHit {
     pub path: PathBuf,
     pub line: usize,
+    pub start: usize,
+    pub end: usize,
     pub excerpt: String,
 }
 
@@ -57,9 +59,23 @@ pub fn search_workspace(
         };
         for (i, line) in text.lines().enumerate() {
             if matcher(line) {
+                let byte_line = if i == 0 {
+                    0
+                } else {
+                    text.char_indices()
+                        .filter(|(_, c)| *c == '\n')
+                        .nth(i - 1)
+                        .map(|(idx, _)| idx + 1)
+                        .unwrap_or(0)
+                };
+                let rel = match_offset(line, query, case_sensitive).unwrap_or(0);
+                let start = byte_line + rel;
+                let end = (start + query.len()).min(byte_line + line.len());
                 hits.push(SearchHit {
                     path: path.to_path_buf(),
                     line: i + 1,
+                    start,
+                    end,
                     excerpt: truncate(line.trim(), 120),
                 });
                 if hits.len() >= max_hits {
@@ -69,6 +85,14 @@ pub fn search_workspace(
         }
     }
     Ok(hits)
+}
+
+fn match_offset(line: &str, query: &str, case_sensitive: bool) -> Option<usize> {
+    if case_sensitive {
+        line.find(query)
+    } else {
+        line.to_lowercase().find(&query.to_lowercase())
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {

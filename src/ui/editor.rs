@@ -12,10 +12,11 @@ pub struct SourceSnapshot {
 }
 
 #[component]
-pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang) -> Element {
+pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang, highlight: String) -> Element {
     let _ = (theme, lang);
     let text = value();
     let line_count = text.lines().count().max(1);
+    let hl_html = highlight_html(&text, &highlight);
 
     // Keep the uncontrolled textarea in sync when Rust state is filled
     // after mount (open file, first paint). Skip if the DOM already matches
@@ -34,29 +35,67 @@ pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang) -> Element 
                     div { class: "ln", "{i}" }
                 }
             }
-            textarea {
-                id: "source-input",
-                class: "source-input",
-                spellcheck: "false",
-                onmounted: move |_| {
-                    let initial = value();
-                    spawn(async move {
-                        seed_source_if_empty(&initial).await;
-                    });
-                },
-                oninput: move |e| value.set(e.value()),
-                onscroll: move |_| {
-                    let _ = document::eval(
-                        r#"
-                        const ta = document.getElementById('source-input');
-                        const g = document.getElementById('line-gutter');
-                        if (ta && g) g.scrollTop = ta.scrollTop;
-                        "#,
-                    );
-                },
+            div { class: "editor-stack",
+                pre {
+                    id: "source-highlight",
+                    class: "source-highlight",
+                    dangerous_inner_html: "{hl_html}",
+                }
+                textarea {
+                    id: "source-input",
+                    class: "source-input",
+                    spellcheck: "false",
+                    onmounted: move |_| {
+                        let initial = value();
+                        spawn(async move {
+                            seed_source_if_empty(&initial).await;
+                        });
+                    },
+                    oninput: move |e| value.set(e.value()),
+                    onscroll: move |_| {
+                        let _ = document::eval(
+                            r#"
+                            const ta = document.getElementById('source-input');
+                            const g = document.getElementById('line-gutter');
+                            const h = document.getElementById('source-highlight');
+                            if (ta && g) g.scrollTop = ta.scrollTop;
+                            if (ta && h) { h.scrollTop = ta.scrollTop; h.scrollLeft = ta.scrollLeft; }
+                            "#,
+                        );
+                    },
+                }
             }
         }
     }
+}
+
+fn highlight_html(text: &str, query: &str) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    if query.is_empty() {
+        return esc(text);
+    }
+    let lower = text.to_lowercase();
+    let q = query.to_lowercase();
+    if q.is_empty() {
+        return esc(text);
+    }
+    let mut out = String::new();
+    let mut i = 0usize;
+    while let Some(pos) = lower[i..].find(&q) {
+        let abs = i + pos;
+        out.push_str(&esc(&text[i..abs]));
+        let end = abs + query.len().min(text.len() - abs);
+        out.push_str("<mark class=\"search-hl\">");
+        out.push_str(&esc(&text[abs..end]));
+        out.push_str("</mark>");
+        i = end.max(abs + 1);
+    }
+    out.push_str(&esc(&text[i..]));
+    out
 }
 
 pub async fn read_source_snapshot() -> SourceSnapshot {
@@ -97,6 +136,7 @@ pub async fn read_source_snapshot() -> SourceSnapshot {
         .unwrap_or_default()
 }
 
+#[allow(dead_code)]
 pub async fn read_cm_selection() -> (usize, usize) {
     let snap = read_source_snapshot().await;
     (snap.from, snap.to)
@@ -193,6 +233,7 @@ pub async fn set_source_text_preserving_view(
     }));
 }
 
+#[allow(dead_code)]
 pub async fn set_source_text_and_selection(text: &str, from: usize, to: usize) {
     let snap = read_source_snapshot().await;
     set_source_text_preserving_view(text, from, to, snap.scroll_top, snap.scroll_left).await;
@@ -224,10 +265,66 @@ pub async fn wysiwyg_exec(cmd: &str, val: &str) {
     let eval = document::eval(
         r#"
         const p = await dioxus.recv();
-        try { document.execCommand(p.cmd, false, p.val || null); } catch (e) {}
+        const el = document.querySelector('.wysiwyg-pane .md-body');
+        if (el) { try { el.focus(); } catch (e) {} }
+        const arg = (p.val === undefined || p.val === "") ? null : p.val;
+        try { document.execCommand(p.cmd, false, arg); } catch (e) {}
         "#,
     );
     let _ = eval.send(serde_json::json!({ "cmd": cmd, "val": val }));
+}
+
+pub async fn apply_html_highlights_in(query: &str, view: &str) {
+    let eval = document::eval(
+        r#"
+        const req = await dioxus.recv();
+        const q = req.query || "";
+        const view = req.view || "";
+        const clear = (root) => {
+            if (!root) return;
+            root.querySelectorAll('mark.search-hl').forEach((m) => {
+                const p = m.parentNode;
+                while (m.firstChild) p.insertBefore(m.firstChild, m);
+                p.removeChild(m);
+                p.normalize();
+            });
+        };
+        const preview = document.querySelector('.preview-pane .md-body');
+        const wys = document.querySelector('.wysiwyg-pane .md-body');
+        clear(preview);
+        clear(wys);
+        if (!q) return;
+        const wrap = (root) => {
+            if (!root) return;
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+            const nodes = [];
+            while (walker.nextNode()) nodes.push(walker.currentNode);
+            const lowQ = q.toLowerCase();
+            for (const node of nodes) {
+                const text = node.nodeValue || "";
+                const low = text.toLowerCase();
+                let idx = low.indexOf(lowQ);
+                if (idx < 0) continue;
+                const frag = document.createDocumentFragment();
+                let last = 0;
+                while (idx >= 0) {
+                    if (idx > last) frag.appendChild(document.createTextNode(text.slice(last, idx)));
+                    const mark = document.createElement('mark');
+                    mark.className = 'search-hl';
+                    mark.textContent = text.slice(idx, idx + q.length);
+                    frag.appendChild(mark);
+                    last = idx + q.length;
+                    idx = low.indexOf(lowQ, last);
+                }
+                if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+                node.parentNode.replaceChild(frag, node);
+            }
+        };
+        if (view === "preview") wrap(preview);
+        else if (view === "wysiwyg") wrap(wys);
+        "#,
+    );
+    let _ = eval.send(serde_json::json!({ "query": query, "view": view }));
 }
 
 pub async fn wysiwyg_html() -> Option<String> {
@@ -240,6 +337,7 @@ pub async fn wysiwyg_html() -> Option<String> {
     eval.recv::<String>().await.ok()
 }
 
+#[allow(dead_code)]
 pub async fn print_preview() {
     let _ = document::eval("window.print();");
 }

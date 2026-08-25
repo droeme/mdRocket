@@ -61,6 +61,7 @@ impl Document {
         self.path.as_ref().and_then(|p| p.parent())
     }
 
+    #[allow(dead_code)]
     pub fn mark_saved(&mut self) {
         self.saved_content.clone_from(&self.content);
     }
