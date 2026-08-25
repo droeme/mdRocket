@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+use std::process::Command;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
@@ -15,13 +18,75 @@ fn embed_windows_icon() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let mut res = winres::WindowsResource::new();
-    res.set_icon("assets/branding/icon.ico");
-    res.set("ProductName", "Markdown Editor");
-    res.set("FileDescription", "Markdown Editor");
-    res.set("CompanyName", "BirdSeed Software");
-    res.set("LegalCopyright", "Copyright (c) BirdSeed Software / Thomas Wimmer");
-    if let Err(err) = res.compile() {
-        println!("cargo:warning=winres icon embed failed: {err}");
+
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let ico = manifest.join("assets/branding/icon.ico");
+    if !ico.is_file() {
+        println!("cargo:warning=icon.ico missing, skipping Windows icon embed");
+        return;
+    }
+
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let rc_path = out.join("app_icon.rc");
+    let obj_path = out.join("app_icon.o");
+
+    let ico_posix = ico.display().to_string().replace('\\', "/");
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let parts: Vec<&str> = version.split('.').collect();
+    let major = parts.first().copied().unwrap_or("0");
+    let minor = parts.get(1).copied().unwrap_or("0");
+    let patch = parts.get(2).copied().unwrap_or("0");
+
+    let rc = format!(
+        r#"#pragma code_page(65001)
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEOS 0x40004
+FILETYPE 0x1
+{{
+BLOCK "StringFileInfo"
+{{
+BLOCK "040704b0"
+{{
+VALUE "FileDescription", "Markdown Editor"
+VALUE "FileVersion", "{version}"
+VALUE "ProductName", "Markdown Editor"
+VALUE "ProductVersion", "{version}"
+VALUE "CompanyName", "Thomas Wimmer"
+VALUE "LegalCopyright", "Copyright (c) Thomas Wimmer"
+}}
+}}
+BLOCK "VarFileInfo"
+{{
+VALUE "Translation", 0x407, 0x04b0
+}}
+}}
+IDI_ICON1 ICON "{ico_posix}"
+"#
+    );
+    std::fs::write(&rc_path, rc).expect("write resource script");
+
+    let status = Command::new("windres")
+        .args([
+            "-i",
+            rc_path.to_str().expect("rc path"),
+            "-o",
+            obj_path.to_str().expect("obj path"),
+            "--output-format=coff",
+        ])
+        .status();
+
+    match status {
+        Ok(s) if s.success() && obj_path.is_file() => {
+            // Pass the object on the link line so LTO cannot drop it.
+            println!("cargo:rustc-link-arg={}", obj_path.display());
+        }
+        Ok(s) => {
+            println!("cargo:warning=windres failed with status {s}; Windows icon not embedded");
+        }
+        Err(err) => {
+            println!("cargo:warning=windres not run ({err}); Windows icon not embedded");
+        }
     }
 }
