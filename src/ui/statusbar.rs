@@ -26,7 +26,9 @@ pub fn StatusBar(
         div { class: "statusbar",
             span { "{t(lang, \"status.words\")} {words}" }
             span { "{char_label}" }
-            span { "Ln {line}, Col {col}" }
+            if !view.is_reading() {
+                span { "Ln {line}, Col {col}" }
+            }
             span { "UTF-8" }
             span { "{t(lang, \"status.gfm\")}" }
             if loading {

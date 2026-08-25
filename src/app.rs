@@ -68,7 +68,6 @@ pub fn App() -> Element {
         if let Some(root) = workspace.read().root.clone() {
             tree.set(fs::tree::read_dir_nodes(&root));
         }
-        workspace.write().view_mode = ViewMode::PreviewOnly;
         if !cfg.last_files.is_empty() {
             for p in &cfg.last_files {
                 if p.is_file() {
@@ -83,8 +82,13 @@ pub fn App() -> Element {
             editor_text.set(doc.content.clone());
         }
         let initial = editor_text();
-        history.set(vec![initial]);
+        history.set(vec![initial.clone()]);
         hist_idx.set(0);
+        if workspace.read().view_mode == ViewMode::Wysiwyg {
+            let html = preview_html(&t, &initial, workspace.read().root.as_deref());
+            wysiwyg_seed.set(html);
+            wysiwyg_gen.set(1);
+        }
     });
 
     use_effect(move || {
@@ -133,6 +137,7 @@ pub fn App() -> Element {
         c.sidebar_visible = w.sidebar_visible;
         c.sidebar_mode = w.sidebar_mode;
         c.view_mode = w.view_mode;
+        c.last_edit_mode = w.last_edit_mode;
         c.sidebar_width = w.sidebar_width;
         c.split_ratio = w.split_ratio;
         c.last_folder = w.root.clone();
@@ -385,18 +390,6 @@ pub fn App() -> Element {
                     persist();
                 }
             }
-            Command::CloseOthers { id, force } => {
-                flush_editor_to_tab();
-                if close_many_now(tabs().ids_to_close_others(id), force, tabs, pending, dialog, config().language) {
-                    if let Some(doc) = tabs().active_doc() {
-                        load_tab_into_editor(doc.id);
-                    } else {
-                        editor_text.set(String::new());
-                        active_id.set(None);
-                    }
-                    persist();
-                }
-            }
             Command::CloseLeft { id, force } => {
                 flush_editor_to_tab();
                 if close_many_now(tabs().ids_to_close_left(id), force, tabs, pending, dialog, config().language) {
@@ -435,6 +428,7 @@ pub fn App() -> Element {
             }
             Command::ReorderTab { from, to } => {
                 tabs.write().reorder(from, to);
+                persist();
             }
             Command::NextTab => {
                 let prev = active_id();
@@ -604,6 +598,9 @@ pub fn App() -> Element {
                 persist();
             }
             Command::SetViewMode(mode) => {
+                if workspace().view_mode == mode {
+                    return;
+                }
                 if workspace().view_mode == ViewMode::Wysiwyg && mode != ViewMode::Wysiwyg {
                     let mut editor_text = editor_text;
                     let mut tabs = tabs;
@@ -624,7 +621,13 @@ pub fn App() -> Element {
                     wysiwyg_seed.set(html);
                     wysiwyg_gen.set(wysiwyg_gen() + 1);
                 }
-                workspace.write().view_mode = mode;
+                {
+                    let mut w = workspace.write();
+                    if matches!(mode, ViewMode::Split | ViewMode::Wysiwyg) {
+                        w.last_edit_mode = mode;
+                    }
+                    w.view_mode = mode;
+                }
                 persist();
             }
             Command::FindInFile | Command::FindReplaceInFile => {
@@ -698,7 +701,11 @@ pub fn App() -> Element {
     rsx! {
         style { dangerous_inner_html: "{APP_CSS}" }
         div {
-            class: "app-root {theme.css_class()}",
+            class: format!(
+                "app-root {}{}",
+                theme.css_class(),
+                if w.view_mode.is_reading() { " reading" } else { "" }
+            ),
             tabindex: "0",
             style: "--sidebar-w: {sidebar_w}px; --split-pct: {split_pct}%",
             onkeydown: move |e| {
@@ -813,7 +820,7 @@ pub fn App() -> Element {
                     if tree_loading() {
                         div { class: "loading-overlay", "{t(lang, \"status.loading\")}" }
                     }
-                    ui::toolbar::Toolbar { lang, view: w.view_mode, on_cmd }
+                    ui::toolbar::Toolbar { lang, view: w.view_mode, last_edit: w.last_edit_mode, on_cmd }
                     if find_open() {
                         FindBar {
                             lang,

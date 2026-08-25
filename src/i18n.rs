@@ -53,8 +53,6 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "cmd.close_tab") => "Close tab",
         (Lang::De, "cmd.close_all") => "Alle Tabs schließen",
         (Lang::En, "cmd.close_all") => "Close all tabs",
-        (Lang::De, "cmd.close_others") => "Andere Tabs schließen",
-        (Lang::En, "cmd.close_others") => "Close other tabs",
         (Lang::De, "cmd.close_left") => "Tabs links von diesem schließen",
         (Lang::En, "cmd.close_left") => "Close tabs to the left",
         (Lang::De, "cmd.close_right") => "Tabs rechts von diesem schließen",
@@ -251,7 +249,7 @@ mod tests {
     const KEYS: &[&str] = &[
         "app.name", "menu.file", "menu.edit", "menu.insert", "menu.view", "menu.help",
         "cmd.new", "cmd.open", "cmd.open_folder", "cmd.save", "cmd.save_as", "cmd.close_tab",
-        "cmd.close_all", "cmd.close_others", "cmd.close_left", "cmd.close_right",
+        "cmd.close_all", "cmd.close_left", "cmd.close_right",
         "cmd.quit", "cmd.export_pdf", "cmd.export_html", "cmd.undo", "cmd.redo", "cmd.find",
         "cmd.replace", "cmd.find_workspace", "fmt.bold", "fmt.italic", "fmt.strike", "fmt.quote",
         "fmt.code", "fmt.codeblock", "fmt.h1", "fmt.h2", "fmt.h3", "fmt.h4", "fmt.h5", "fmt.h6",

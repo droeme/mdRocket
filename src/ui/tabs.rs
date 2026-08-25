@@ -4,67 +4,87 @@ use crate::state::document::TabId;
 use crate::state::tabs::TabSet;
 use dioxus::prelude::*;
 
+#[derive(Clone, Copy, PartialEq)]
+struct TabMenu {
+    id: TabId,
+    x: f64,
+    y: f64,
+}
+
 #[component]
 pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Element {
     let untitled = t(lang, "untitled");
-    let mut menu = use_signal(|| None::<TabId>);
+    let mut menu = use_signal(|| None::<TabMenu>);
     let mut dragging = use_signal(|| None::<TabId>);
+    let mut did_drag = use_signal(|| false);
     rsx! {
-        div { class: "tabstrip",
+        div {
+            class: if dragging().is_some() { "tabstrip dragging" } else { "tabstrip" },
+            onmouseup: move |_| {
+                dragging.set(None);
+            },
+            onmouseleave: move |_| {
+                dragging.set(None);
+            },
             for doc in tabs.docs.iter() {
                 {
                     let id = doc.id;
                     let active = tabs.active == Some(id);
                     let title = doc.title(untitled);
                     let dirty = doc.is_dirty();
-                    let open = menu() == Some(id);
+                    let is_drag = dragging() == Some(id);
+                    let class = match (active, is_drag) {
+                        (true, true) => "tab active dragging",
+                        (true, false) => "tab active",
+                        (false, true) => "tab dragging",
+                        (false, false) => "tab",
+                    };
                     rsx! {
                         div {
-                            class: if active { "tab active" } else { "tab" },
-                            draggable: "true",
+                            class: "{class}",
+                            title: "{title}",
+                            onmousedown: move |_| {
+                                menu.set(None);
+                                dragging.set(Some(id));
+                                did_drag.set(false);
+                            },
+                            onmouseenter: move |_| {
+                                if let Some(from) = dragging() {
+                                    if from != id {
+                                        did_drag.set(true);
+                                        on_cmd.call(Command::ReorderTab { from, to: id });
+                                    }
+                                }
+                            },
                             onclick: move |_| {
+                                if did_drag() {
+                                    did_drag.set(false);
+                                    return;
+                                }
                                 menu.set(None);
                                 on_cmd.call(Command::ActivateTab(id));
                             },
                             oncontextmenu: move |e| {
                                 e.prevent_default();
                                 e.stop_propagation();
-                                menu.set(Some(id));
-                            },
-                            ondragstart: move |_| dragging.set(Some(id)),
-                            ondragover: move |e| e.prevent_default(),
-                            ondrop: move |e| {
-                                e.prevent_default();
-                                if let Some(from) = dragging() {
-                                    if from != id {
-                                        on_cmd.call(Command::ReorderTab { from, to: id });
-                                    }
-                                }
                                 dragging.set(None);
+                                let c = e.client_coordinates();
+                                menu.set(Some(TabMenu { id, x: c.x, y: c.y }));
                             },
-                            span { class: "name", title: "{title}", "{title}" }
+                            span { class: "name", "{title}" }
                             if dirty {
                                 span { class: "dirty", "•" }
                             }
                             button {
                                 class: "x",
+                                onmousedown: move |e| e.stop_propagation(),
                                 onclick: move |e| {
                                     e.stop_propagation();
                                     menu.set(None);
+                                    dragging.set(None);
                                     on_cmd.call(Command::CloseTab { id, force: false });
                                 },
                                 "×"
-                            }
-                            if open {
-                                div {
-                                    class: "tab-menu",
-                                    onclick: move |e| e.stop_propagation(),
-                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseTab { id, force: false }); }, "{t(lang, \"cmd.close_tab\")}" }
-                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseOthers { id, force: false }); }, "{t(lang, \"cmd.close_others\")}" }
-                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseRight { id, force: false }); }, "{t(lang, \"cmd.close_right\")}" }
-                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseLeft { id, force: false }); }, "{t(lang, \"cmd.close_left\")}" }
-                                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseAll { force: false }); }, "{t(lang, \"cmd.close_all\")}" }
-                                }
                             }
                         }
                     }
@@ -81,6 +101,28 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                     title: t(lang, "cmd.close_all"),
                     onclick: move |_| on_cmd.call(Command::CloseAll { force: false }),
                     "× {t(lang, \"cmd.close_all\")}"
+                }
+            }
+            if let Some(m) = menu() {
+                div {
+                    class: "tab-menu-backdrop",
+                    onmousedown: move |e| {
+                        e.stop_propagation();
+                        menu.set(None);
+                    },
+                    oncontextmenu: move |e| {
+                        e.prevent_default();
+                        menu.set(None);
+                    },
+                }
+                div {
+                    class: "tab-menu",
+                    style: "left: {m.x}px; top: {m.y}px",
+                    onmousedown: move |e| e.stop_propagation(),
+                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseTab { id: m.id, force: false }); }, "{t(lang, \"cmd.close_tab\")}" }
+                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseLeft { id: m.id, force: false }); }, "{t(lang, \"cmd.close_left\")}" }
+                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseRight { id: m.id, force: false }); }, "{t(lang, \"cmd.close_right\")}" }
+                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseAll { force: false }); }, "{t(lang, \"cmd.close_all\")}" }
                 }
             }
         }

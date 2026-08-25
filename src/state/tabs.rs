@@ -57,8 +57,7 @@ impl TabSet {
             return;
         }
         let doc = self.docs.remove(from_i);
-        let insert = if from_i < to_i { to_i - 1 } else { to_i };
-        let insert = insert.min(self.docs.len());
+        let insert = to_i.min(self.docs.len());
         self.docs.insert(insert, doc);
     }
 
@@ -81,10 +80,6 @@ impl TabSet {
 
     pub fn ids_to_close_all(&self) -> Vec<TabId> {
         self.docs.iter().map(|d| d.id).collect()
-    }
-
-    pub fn ids_to_close_others(&self, id: TabId) -> Vec<TabId> {
-        self.docs.iter().filter(|d| d.id != id).map(|d| d.id).collect()
     }
 
     pub fn ids_to_close_left(&self, id: TabId) -> Vec<TabId> {
@@ -136,6 +131,30 @@ impl TabSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reorder_moves_right_onto_neighbor() {
+        let mut set = TabSet::default();
+        let a = set.new_untitled("Unbenannt");
+        let b = set.new_untitled("Unbenannt");
+        let c = set.new_untitled("Unbenannt");
+        set.reorder(a, b);
+        assert_eq!(set.docs[0].id, b);
+        assert_eq!(set.docs[1].id, a);
+        assert_eq!(set.docs[2].id, c);
+    }
+
+    #[test]
+    fn reorder_moves_left_to_front() {
+        let mut set = TabSet::default();
+        let a = set.new_untitled("Unbenannt");
+        let b = set.new_untitled("Unbenannt");
+        let c = set.new_untitled("Unbenannt");
+        set.reorder(c, a);
+        assert_eq!(set.docs[0].id, c);
+        assert_eq!(set.docs[1].id, a);
+        assert_eq!(set.docs[2].id, b);
+    }
 
     #[test]
     fn last_tab_can_close_without_replacement() {

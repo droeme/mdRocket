@@ -15,7 +15,6 @@ pub enum Command {
     SaveAs,
     CloseTab { id: TabId, force: bool },
     CloseAll { force: bool },
-    CloseOthers { id: TabId, force: bool },
     CloseLeft { id: TabId, force: bool },
     CloseRight { id: TabId, force: bool },
     ActivateTab(TabId),

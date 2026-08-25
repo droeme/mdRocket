@@ -5,31 +5,37 @@ use crate::state::workspace::ViewMode;
 use dioxus::prelude::*;
 
 #[component]
-pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Element {
-    let hide_fmt = view == ViewMode::PreviewOnly;
+pub fn Toolbar(
+    lang: Lang,
+    view: ViewMode,
+    last_edit: ViewMode,
+    on_cmd: EventHandler<Command>,
+) -> Element {
+    let hide_fmt = view.is_reading();
     let tip = |key: &'static str, accel: &str| format!("{} ({accel})", t(lang, key));
+    let edit_target = last_edit.as_edit();
 
     rsx! {
         div { class: "toolbar",
-            if !hide_fmt {
-                div { class: "group",
-                    ToolBtn {
-                        label: "⧉".to_string(),
-                        title: tip("view.split", "Ctrl+Shift+V"),
-                        active: view == ViewMode::Split,
-                        wide: false,
-                        onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Split))
-                    }
-                    ToolBtn {
-                        label: "▢".to_string(),
-                        title: tip("view.wysiwyg", "Ctrl+Shift+W"),
-                        active: view == ViewMode::Wysiwyg,
-                        wide: false,
-                        onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Wysiwyg))
-                    }
-                    ToolBtn { label: "🔍".to_string(), title: tip("cmd.find", "Ctrl+F"), active: false, wide: false,
-                        onclick: move |_| on_cmd.call(Command::FindInFile) }
+            div { class: "group",
+                ToolBtn {
+                    label: "⧉".to_string(),
+                    title: tip("view.split", "Ctrl+Shift+V"),
+                    active: view == ViewMode::Split,
+                    wide: false,
+                    onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Split))
                 }
+                ToolBtn {
+                    label: "▢".to_string(),
+                    title: tip("view.wysiwyg", "Ctrl+Shift+W"),
+                    active: view == ViewMode::Wysiwyg,
+                    wide: false,
+                    onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Wysiwyg))
+                }
+                ToolBtn { label: "🔍".to_string(), title: tip("cmd.find", "Ctrl+F"), active: false, wide: false,
+                    onclick: move |_| on_cmd.call(Command::FindInFile) }
+            }
+            if !hide_fmt {
                 div { class: "group",
                     ToolBtn { label: "B".to_string(), title: tip("fmt.bold", "Ctrl+B"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "**", suffix: "**" })) }
                     ToolBtn { label: "I".to_string(), title: tip("fmt.italic", "Ctrl+I"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "*", suffix: "*" })) }
@@ -64,26 +70,20 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
                     ToolBtn { label: "⏱".to_string(), title: tip("fmt.timestamp", "Ctrl+Shift+D"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Timestamp))) }
                     ToolBtn { label: "dl".to_string(), title: tip("fmt.deflist", ""), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::DefList))) }
                 }
-            } else {
-                div { class: "group",
-                    ToolBtn { label: "🔍".to_string(), title: tip("cmd.find", "Ctrl+F"), active: false, wide: false,
-                        onclick: move |_| on_cmd.call(Command::FindInFile) }
-                }
             }
             div { class: "toolbar-spacer" }
-            if hide_fmt {
+            div { class: "group modes",
                 ToolBtn {
                     label: t(lang, "view.edit").to_string(),
                     title: t(lang, "view.edit").to_string(),
-                    active: true,
+                    active: !view.is_reading(),
                     wide: true,
-                    onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Wysiwyg)),
+                    onclick: move |_| on_cmd.call(Command::SetViewMode(edit_target)),
                 }
-            } else {
                 ToolBtn {
                     label: t(lang, "view.preview").to_string(),
                     title: tip("view.preview", "Ctrl+Shift+P"),
-                    active: true,
+                    active: view.is_reading(),
                     wide: true,
                     onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::PreviewOnly)),
                 }

@@ -33,6 +33,8 @@ pub struct AppConfig {
     pub sidebar_visible: bool,
     pub sidebar_mode: SidebarMode,
     pub view_mode: ViewMode,
+    #[serde(default = "default_last_edit_mode")]
+    pub last_edit_mode: ViewMode,
     pub sidebar_width: f32,
     pub split_ratio: f32,
     pub last_folder: Option<PathBuf>,
@@ -47,6 +49,10 @@ pub struct AppConfig {
     pub window_h: f64,
     #[serde(default)]
     pub window_maximized: bool,
+}
+
+fn default_last_edit_mode() -> ViewMode {
+    ViewMode::Split
 }
 
 fn default_window_w() -> f64 {
@@ -64,6 +70,7 @@ impl Default for AppConfig {
             sidebar_visible: true,
             sidebar_mode: SidebarMode::Files,
             view_mode: ViewMode::PreviewOnly,
+            last_edit_mode: default_last_edit_mode(),
             sidebar_width: 260.0,
             split_ratio: 0.5,
             last_folder: None,
