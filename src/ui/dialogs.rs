@@ -136,14 +136,16 @@ fn ImageGrabber(
             }
             button { class: "wide-pick",
                 onclick: move |_| {
-                    if let Some(p) = crate::fs::io::pick_image() {
-                        if alt().is_empty() {
-                            if let Some(stem) = p.file_stem() {
-                                alt.set(stem.to_string_lossy().into_owned());
+                    spawn(async move {
+                        if let Some(p) = crate::fs::io::pick_image().await {
+                            if alt().is_empty() {
+                                if let Some(stem) = p.file_stem() {
+                                    alt.set(stem.to_string_lossy().into_owned());
+                                }
                             }
+                            src.set(p.to_string_lossy().into_owned());
                         }
-                        src.set(p.to_string_lossy().into_owned());
-                    }
+                    });
                 },
                 "{t(lang, \"dlg.image_file\")}"
             }
@@ -243,7 +245,6 @@ fn ShortcutsTable(lang: Lang) -> Element {
         ("cmd.find", "Ctrl+F"),
         ("view.preview", "Ctrl+Shift+P"),
         ("view.wysiwyg", "Ctrl+Shift+W"),
-        ("cmd.export_pdf", "Ctrl+E"),
     ];
     rsx! {
         table { class: "shortcut-table",

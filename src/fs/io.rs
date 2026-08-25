@@ -19,15 +19,17 @@ pub fn write_text(path: &Path, text: &str) -> io::Result<()> {
     fs::write(path, text.as_bytes())
 }
 
-pub fn pick_open_file() -> Option<PathBuf> {
-    rfd::FileDialog::new()
+pub async fn pick_open_file() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
         .add_filter("Markdown", &["md", "markdown", "mdown", "txt"])
         .add_filter("All", &["*"])
         .pick_file()
+        .await
+        .map(|f| f.path().to_path_buf())
 }
 
-pub fn pick_save_file(suggested: Option<&Path>) -> Option<PathBuf> {
-    let mut dlg = rfd::FileDialog::new()
+pub async fn pick_save_file(suggested: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dlg = rfd::AsyncFileDialog::new()
         .add_filter("Markdown", &["md", "markdown"])
         .add_filter("All", &["*"]);
     if let Some(p) = suggested {
@@ -40,21 +42,26 @@ pub fn pick_save_file(suggested: Option<&Path>) -> Option<PathBuf> {
     } else {
         dlg = dlg.set_file_name("document.md");
     }
-    dlg.save_file()
+    dlg.save_file().await.map(|f| f.path().to_path_buf())
 }
 
-pub fn pick_folder() -> Option<PathBuf> {
-    rfd::FileDialog::new().pick_folder()
+pub async fn pick_folder() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .pick_folder()
+        .await
+        .map(|f| f.path().to_path_buf())
 }
 
-pub fn pick_image() -> Option<PathBuf> {
-    rfd::FileDialog::new()
+pub async fn pick_image() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
         .add_filter(
             "Bilder",
             &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "tif", "tiff", "avif"],
         )
         .add_filter("All", &["*"])
         .pick_file()
+        .await
+        .map(|f| f.path().to_path_buf())
 }
 
 /// Markdown destination for a local file, relative to the document folder when possible.
@@ -125,9 +132,11 @@ mod tests {
     }
 }
 
-pub fn pick_export(stem: &str, ext: &str, filter_name: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new()
+pub async fn pick_export(stem: &str, ext: &str, filter_name: &str) -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
         .add_filter(filter_name, &[ext])
         .set_file_name(format!("{stem}.{ext}"))
         .save_file()
+        .await
+        .map(|f| f.path().to_path_buf())
 }

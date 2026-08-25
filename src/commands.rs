@@ -22,6 +22,7 @@ pub enum Command {
     FindInFile,
     FindReplaceInFile,
     WorkspaceSearch,
+    #[allow(dead_code)]
     ExportPdf,
     ExportHtml,
     SetTheme(Theme),

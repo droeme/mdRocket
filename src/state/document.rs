@@ -65,3 +65,18 @@ impl Document {
         self.saved_content.clone_from(&self.content);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_tracks_content_not_tab_switch() {
+        let mut d = Document::from_path(PathBuf::from("a.md"), "hello".into());
+        assert!(!d.is_dirty());
+        d.content.push_str("!");
+        assert!(d.is_dirty());
+        d.mark_saved();
+        assert!(!d.is_dirty());
+    }
+}

@@ -89,6 +89,13 @@ pub fn App() -> Element {
 
     use_effect(move || {
         let text = editor_text();
+        tabs.with_mut(|t| {
+            if let Some(d) = t.active_doc_mut() {
+                if d.content != text {
+                    d.content.clone_from(&text);
+                }
+            }
+        });
         if applying_hist() {
             applying_hist.set(false);
             return;
@@ -136,30 +143,73 @@ pub fn App() -> Element {
         });
     };
 
-    let mut do_save = move |save_as: bool| -> bool {
-        flush_editor_to_tab();
-        let mut tset = tabs();
-        let Some(doc) = tset.active_doc() else {
-            return false;
-        };
-        let path = if save_as || doc.path.is_none() {
-            fs::io::pick_save_file(doc.path.as_deref())
-        } else {
-            doc.path.clone()
-        };
-        let Some(path) = path else {
-            return false;
-        };
-        if fs::io::write_text(&path, &doc.content).is_err() {
-            return false;
-        }
-        if let Some(d) = tset.active_doc_mut() {
-            d.path = Some(path);
-            d.mark_saved();
-        }
-        tabs.set(tset);
+    let mut apply_saved = move |id: TabId, path: PathBuf, written: String| {
+        tabs.with_mut(|t| {
+            if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                d.path = Some(path);
+                d.saved_content.clone_from(&written);
+            }
+        });
         persist();
-        true
+    };
+
+    let mut finish_pending_after_save = move || {
+        dialog.set(None);
+        if let Some(p) = pending.take() {
+            match p {
+                PendingKind::Close(id) => {
+                    tabs.write().close(id);
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                }
+                PendingKind::Quit => {
+                    persist();
+                    std::process::exit(0);
+                }
+            }
+        }
+    };
+
+    let mut do_save = move |save_as: bool, then_pending: bool| {
+        flush_editor_to_tab();
+        let Some(doc) = tabs().active_doc().cloned() else {
+            return;
+        };
+        let id = doc.id;
+        let content = doc.content.clone();
+        let existing = doc.path.clone();
+        let need_dialog = save_as || existing.is_none();
+
+        if !need_dialog {
+            let Some(path) = existing else {
+                return;
+            };
+            if fs::io::write_text(&path, &content).is_err() {
+                return;
+            }
+            apply_saved(id, path, content);
+            if then_pending {
+                finish_pending_after_save();
+            }
+            return;
+        }
+
+        spawn(async move {
+            let Some(path) = fs::io::pick_save_file(existing).await else {
+                return;
+            };
+            if fs::io::write_text(&path, &content).is_err() {
+                return;
+            }
+            apply_saved(id, path, content);
+            if then_pending {
+                finish_pending_after_save();
+            }
+        });
     };
 
     let mut open_path = move |path: PathBuf| {
@@ -180,22 +230,26 @@ pub fn App() -> Element {
                 load_tab_into_editor(id);
             }
             Command::OpenFile => {
-                if let Some(p) = fs::io::pick_open_file() {
-                    open_path(p);
-                }
+                spawn(async move {
+                    if let Some(p) = fs::io::pick_open_file().await {
+                        open_path(p);
+                    }
+                });
             }
             Command::OpenFolder => {
-                if let Some(folder) = fs::io::pick_folder() {
-                    tree.set(fs::tree::read_dir_nodes(&folder));
-                    workspace.write().root = Some(folder);
-                    persist();
-                }
+                spawn(async move {
+                    if let Some(folder) = fs::io::pick_folder().await {
+                        tree.set(fs::tree::read_dir_nodes(&folder));
+                        workspace.write().root = Some(folder);
+                        persist();
+                    }
+                });
             }
             Command::Save => {
-                let _ = do_save(false);
+                do_save(false, false);
             }
             Command::SaveAs => {
-                let _ = do_save(true);
+                do_save(true, false);
             }
             Command::CloseTab { id, force } => {
                 flush_editor_to_tab();
@@ -418,7 +472,7 @@ pub fn App() -> Element {
                 workspace.write().sidebar_visible = true;
             }
             Command::ExportHtml => export_current(&tabs(), &editor_text(), false),
-            Command::ExportPdf => export_current(&tabs(), &editor_text(), true),
+            Command::ExportPdf => {}
             Command::SetTheme(th) => {
                 config.write().theme = th;
                 persist();
@@ -693,16 +747,7 @@ pub fn App() -> Element {
                 lang,
                 on_cmd,
                 on_save: move |_| {
-                    if do_save(false) {
-                        dialog.set(None);
-                        if let Some(p) = pending() {
-                            pending.set(None);
-                            match p {
-                                PendingKind::Close(id) => on_cmd(Command::CloseTab { id, force: true }),
-                                PendingKind::Quit => on_cmd(Command::Quit),
-                            }
-                        }
-                    }
+                    do_save(false, true);
                 },
                 on_discard: move |_| {
                     dialog.set(None);
@@ -1008,6 +1053,9 @@ fn wysiwyg_cmd(action: &FormatAction) -> (&'static str, &'static str) {
 }
 
 fn export_current(tabs: &TabSet, text: &str, pdf: bool) {
+    if pdf {
+        return;
+    }
     let title = tabs
         .active_doc()
         .map(|d| d.title("document"))
@@ -1018,19 +1066,11 @@ fn export_current(tabs: &TabSet, text: &str, pdf: bool) {
         .unwrap_or_else(|| "document".into());
     let base = tabs.active_doc().and_then(|d| d.base_dir());
     let html = standalone_html(text, &title, base);
-    let ext = if pdf { "pdf" } else { "html" };
-    let filter = if pdf { "PDF" } else { "HTML" };
-    if let Some(path) = fs::io::pick_export(&stem, ext, filter) {
-        if pdf {
-            let html_path = path.with_extension("html");
-            let _ = std::fs::write(&html_path, &html);
-            spawn(async move {
-                ui::editor::print_preview().await;
-            });
-        } else {
+    spawn(async move {
+        if let Some(path) = fs::io::pick_export(&stem, "html", "HTML").await {
             let _ = std::fs::write(&path, html);
         }
-    }
+    });
 }
 
 fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'static) {
@@ -1103,7 +1143,6 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
         ("h", false, false) => Some(Command::FindReplaceInFile),
         ("f", true, false) => Some(Command::WorkspaceSearch),
         ("f", false, false) => Some(Command::FindInFile),
-        ("e", false, false) => Some(Command::ExportPdf),
         ("p", true, false) => Some(Command::SetViewMode(ViewMode::PreviewOnly)),
         ("1", false, false) => Some(Command::Format(FormatAction::PrefixLines {
             prefix: crate::markdown::wrap::LinePrefix::Heading(1),
@@ -1139,14 +1178,9 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
 
 #[component]
 fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'static str>>) -> Element {
-    let item = |label: &'static str, accel: &str, cmd: Command| {
-        let on_cmd = on_cmd;
+    let item = move |label: &'static str, accel: &'static str, cmd: Command| {
         rsx! {
-            button {
-                onclick: move |_| { open.set(None); on_cmd.call(cmd.clone()); },
-                span { "{t(lang, label)}" }
-                span { class: "accel", "{accel}" }
-            }
+            MenuItem { lang, label, accel, cmd, open, on_cmd }
         }
     };
     rsx! {
@@ -1161,7 +1195,6 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
                 {item("cmd.save", "Ctrl+S", Command::Save)}
                 {item("cmd.save_as", "Ctrl+Shift+S", Command::SaveAs)}
                 div { class: "sep" }
-                {item("cmd.export_pdf", "Ctrl+E", Command::ExportPdf)}
                 {item("cmd.export_html", "", Command::ExportHtml)}
                 div { class: "sep" }
                 {item("cmd.quit", "", Command::Quit)}
@@ -1189,6 +1222,27 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
                 div { class: "sep" }
                 {item("dlg.info", "", Command::ShowInfo)}
             }
+        }
+    }
+}
+
+#[component]
+fn MenuItem(
+    lang: Lang,
+    label: &'static str,
+    accel: &'static str,
+    cmd: Command,
+    mut open: Signal<Option<&'static str>>,
+    on_cmd: EventHandler<Command>,
+) -> Element {
+    rsx! {
+        button {
+            onclick: move |_| {
+                open.set(None);
+                on_cmd.call(cmd.clone());
+            },
+            span { "{t(lang, label)}" }
+            span { class: "accel", "{accel}" }
         }
     }
 }
