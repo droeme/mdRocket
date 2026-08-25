@@ -334,21 +334,29 @@ button:disabled { opacity: 0.45; cursor: default; }
 .preview-pane { background: var(--bg-preview); flex: 1; }
 .split.preview-only .preview-pane,
 .split.wysiwyg-only .wysiwyg-pane { flex: 1; }
-.split.preview-only {
+.split.preview-only,
+.split.wysiwyg-only {
   justify-content: center;
   background: var(--bg-preview);
 }
-.split.preview-only .preview-pane {
+.split.preview-only .preview-pane,
+.split.wysiwyg-only .wysiwyg-pane {
   display: flex;
   justify-content: center;
   overflow: auto;
 }
-.split.preview-only .md-body {
+.split.preview-only .md-body,
+.split.wysiwyg-only .md-body {
   width: min(720px, 100%);
   max-width: 720px;
   margin: 0;
   padding: 48px 40px 96px;
   text-align: left;
+}
+.split.wysiwyg-only .md-body {
+  outline: none;
+  min-height: 100%;
+  box-sizing: border-box;
 }
 
 .editor-host {
