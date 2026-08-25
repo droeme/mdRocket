@@ -97,11 +97,11 @@ pub fn filter_notes_only(nodes: &[FsNode]) -> Vec<FsNode> {
 }
 
 pub fn dir_has_notes(dir: &Path) -> bool {
-    let mut stack = vec![dir.to_path_buf()];
+    let mut stack = vec![(dir.to_path_buf(), 0u8)];
     let mut visited = 0usize;
-    while let Some(p) = stack.pop() {
+    while let Some((p, depth)) = stack.pop() {
         visited += 1;
-        if visited > 8000 {
+        if visited > 400 {
             return true;
         }
         let Ok(rd) = fs::read_dir(&p) else {
@@ -114,7 +114,9 @@ pub fn dir_has_notes(dir: &Path) -> bool {
                 if is_hidden_dir(&name) || (name.starts_with('.') && name != ".gitignore") {
                     continue;
                 }
-                stack.push(path);
+                if depth < 2 {
+                    stack.push((path, depth + 1));
+                }
             } else if is_editable(&path) {
                 return true;
             }

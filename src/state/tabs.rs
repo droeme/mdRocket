@@ -46,6 +46,22 @@ impl TabSet {
         }
     }
 
+    pub fn reorder(&mut self, from: TabId, to: TabId) {
+        let Some(from_i) = self.docs.iter().position(|d| d.id == from) else {
+            return;
+        };
+        let Some(to_i) = self.docs.iter().position(|d| d.id == to) else {
+            return;
+        };
+        if from_i == to_i {
+            return;
+        }
+        let doc = self.docs.remove(from_i);
+        let insert = if from_i < to_i { to_i - 1 } else { to_i };
+        let insert = insert.min(self.docs.len());
+        self.docs.insert(insert, doc);
+    }
+
     pub fn close(&mut self, id: TabId) {
         self.docs.retain(|d| d.id != id);
         if self.active == Some(id) {

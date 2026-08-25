@@ -9,19 +9,28 @@ pub fn StatusBar(
     lang: Lang,
     theme: Theme,
     words: usize,
+    chars: usize,
+    selected_chars: usize,
     line: usize,
     col: usize,
     view: ViewMode,
+    loading: bool,
     on_cmd: EventHandler<Command>,
 ) -> Element {
+    let char_label = if selected_chars > 0 {
+        format!("{} {}", t(lang, "status.chars"), selected_chars)
+    } else {
+        format!("{} {}", t(lang, "status.chars"), chars)
+    };
     rsx! {
         div { class: "statusbar",
             span { "{t(lang, \"status.words\")} {words}" }
+            span { "{char_label}" }
             span { "Ln {line}, Col {col}" }
             span { "UTF-8" }
             span { "{t(lang, \"status.gfm\")}" }
-            if view == ViewMode::Wysiwyg {
-                span { "{t(lang, \"status.wysiwyg_hint\")}" }
+            if loading {
+                span { class: "loading-hint", "{t(lang, \"status.loading\")}" }
             }
             div { class: "spacer" }
             button {

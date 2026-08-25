@@ -226,6 +226,104 @@ fn strip_list_marker(line: &str) -> Option<&str> {
     None
 }
 
+pub fn duplicate_range(text: &str, start: usize, end: usize) -> WrapResult {
+    let (start, end) = ordered(start, end, text.len());
+    if start != end {
+        let selected = &text[start..end];
+        let filled = format!("{selected}{selected}");
+        let new_text = format!("{}{}{}", &text[..start], filled, &text[end..]);
+        return WrapResult {
+            text: new_text,
+            selection_start: start + selected.len(),
+            selection_end: start + selected.len() * 2,
+        };
+    }
+    let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_end = text[start..]
+        .find('\n')
+        .map(|i| start + i)
+        .unwrap_or(text.len());
+    let line = &text[line_start..line_end];
+    let insert_at = line_end;
+    let snippet = format!("\n{line}");
+    let new_text = format!("{}{}{}", &text[..insert_at], snippet, &text[insert_at..]);
+    let caret = insert_at + 1 + (start - line_start);
+    WrapResult {
+        text: new_text,
+        selection_start: caret,
+        selection_end: caret,
+    }
+}
+
+pub fn move_line(text: &str, start: usize, end: usize, dir: i8) -> WrapResult {
+    let (start, end) = ordered(start, end, text.len());
+    let block_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let block_end = text[end..]
+        .find('\n')
+        .map(|i| end + i)
+        .unwrap_or(text.len());
+    let block = text[block_start..block_end].to_string();
+    if dir < 0 {
+        if block_start == 0 {
+            return WrapResult {
+                text: text.to_string(),
+                selection_start: start,
+                selection_end: end,
+            };
+        }
+        let prev_start = text[..block_start.saturating_sub(1)]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let prev = &text[prev_start..block_start.saturating_sub(1)];
+        let new_text = format!(
+            "{}{}{}{}{}",
+            &text[..prev_start],
+            block,
+            "\n",
+            prev,
+            &text[block_end..]
+        );
+        let delta = 0isize;
+        let _ = delta;
+        let new_start = prev_start + (start - block_start);
+        let new_end = prev_start + (end - block_start);
+        WrapResult {
+            text: new_text,
+            selection_start: new_start,
+            selection_end: new_end,
+        }
+    } else {
+        if block_end >= text.len() {
+            return WrapResult {
+                text: text.to_string(),
+                selection_start: start,
+                selection_end: end,
+            };
+        }
+        let next_start = block_end + 1;
+        let next_end = text[next_start..]
+            .find('\n')
+            .map(|i| next_start + i)
+            .unwrap_or(text.len());
+        let next = &text[next_start..next_end];
+        let new_text = format!(
+            "{}{}{}{}{}",
+            &text[..block_start],
+            next,
+            "\n",
+            block,
+            &text[next_end..]
+        );
+        let shift = next.len() + 1;
+        WrapResult {
+            text: new_text,
+            selection_start: start + shift,
+            selection_end: end + shift,
+        }
+    }
+}
+
 pub fn insert_snippet(text: &str, start: usize, end: usize, snippet: &str, select_from: usize, select_len: usize) -> WrapResult {
     let (start, end) = ordered(start, end, text.len());
     let selected = &text[start..end];
@@ -375,5 +473,21 @@ mod tests {
         assert_eq!(r.text, "```\ncode\n```");
         let r2 = wrap_block(&r.text, 0, r.text.len(), "```");
         assert_eq!(r2.text, "code");
+    }
+
+    #[test]
+    fn duplicate_line_and_selection() {
+        let r = duplicate_range("ab\ncd", 1, 1);
+        assert_eq!(r.text, "ab\nab\ncd");
+        let r = duplicate_range("hello", 0, 5);
+        assert_eq!(r.text, "hellohello");
+    }
+
+    #[test]
+    fn move_line_up_down() {
+        let r = move_line("a\nb\nc", 2, 2, -1);
+        assert_eq!(r.text, "b\na\nc");
+        let r = move_line("a\nb\nc", 0, 0, 1);
+        assert_eq!(r.text, "b\na\nc");
     }
 }

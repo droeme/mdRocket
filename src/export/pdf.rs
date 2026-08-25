@@ -184,7 +184,7 @@ fn build_pdf(title: &str, blocks: &[Block]) -> Result<Vec<u8>, String> {
                 let bullet = if *ordered {
                     format!("{index}. ")
                 } else {
-                    "• ".into()
+                    "- ".into()
                 };
                 let lines = wrap_text(text, PAGE_W - 2.0 * MARGIN - 22.0, size);
                 let h = size * 1.4 * lines.len().max(1) as f32 + 2.0;
@@ -292,34 +292,42 @@ fn pdf_escape(s: &str) -> String {
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
             '\\' => out.push_str("\\\\"),
-            ch if ch as u32 <= 0xFF => {
-                let b = winansi(ch);
-                if b >= 0x80 {
-                    out.push_str(&format!("\\{b:03o}"));
-                } else if (0x20..0x7F).contains(&b) {
-                    out.push(b as char);
-                } else {
-                    out.push('?');
+            ch => {
+                let mapped = latin1(ch);
+                for b in mapped {
+                    if b >= 0x80 {
+                        out.push_str(&format!("\\{b:03o}"));
+                    } else if (0x20..0x7F).contains(&b) {
+                        out.push(b as char);
+                    }
                 }
             }
-            _ => out.push('?'),
         }
     }
     out
 }
 
-fn winansi(c: char) -> u8 {
+fn latin1(c: char) -> Vec<u8> {
     match c {
-        'Ä' => 0xC4,
-        'Ö' => 0xD6,
-        'Ü' => 0xDC,
-        'ä' => 0xE4,
-        'ö' => 0xF6,
-        'ü' => 0xFC,
-        'ß' => 0xDF,
-        '€' => 0x80,
-        ch if (ch as u32) < 256 => ch as u8,
-        _ => b'?',
+        'Ä' => vec![0xC4],
+        'Ö' => vec![0xD6],
+        'Ü' => vec![0xDC],
+        'ä' => vec![0xE4],
+        'ö' => vec![0xF6],
+        'ü' => vec![0xFC],
+        'ß' => vec![0xDF],
+        '€' => vec![0x80],
+        '•' | '‣' | '∙' | '●' => vec![b'-'],
+        '–' | '—' | '−' => vec![b'-'],
+        '“' | '”' | '„' | '«' | '»' => vec![b'"'],
+        '‘' | '’' | '‚' => vec![b'\''],
+        '…' => vec![b'.', b'.', b'.'],
+        ' ' => vec![b' '],
+        '→' => vec![b'-', b'>'],
+        '✓' | '✔' => vec![b'x'],
+        ch if (ch as u32) < 128 => vec![ch as u8],
+        ch if (ch as u32) < 256 => vec![ch as u8],
+        _ => vec![b'?'],
     }
 }
 
@@ -427,5 +435,10 @@ mod tests {
         assert!(s.starts_with("%PDF-1.4"));
         assert!(s.contains("%%EOF"));
         assert!(bytes.len() > 200);
+        let bytes = markdown_to_pdf_bytes("- one\n- two", "List").unwrap();
+        let s = String::from_utf8_lossy(&bytes);
+        assert!(!s.contains("(?)"), "{s}");
+        assert!(s.contains("(one)"), "{s}");
+        assert!(s.contains("(- )"), "{s}");
     }
 }

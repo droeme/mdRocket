@@ -60,6 +60,8 @@ pub fn App() -> Element {
     let mut suppress_tab_sync = use_signal(|| false);
     let mut load_gen = use_signal(|| 0u32);
     let mut search_hl = use_signal(String::new);
+    let mut selected_chars = use_signal(|| 0usize);
+    let mut tree_loading = use_signal(|| false);
 
     use_hook(|| {
         let mut t = tabs.write();
@@ -167,13 +169,26 @@ pub fn App() -> Element {
     let mut load_tab_into_editor = move |id: TabId| {
         suppress_tab_sync.set(true);
         load_gen.set(load_gen() + 1);
+        let mut content = String::new();
         tabs.with(|t| {
             if let Some(d) = t.docs.iter().find(|d| d.id == id) {
-                editor_text.set(d.content.clone());
+                content = d.content.clone();
+                editor_text.set(content.clone());
                 active_id.set(Some(id));
             } else {
                 editor_text.set(String::new());
                 active_id.set(None);
+            }
+        });
+        let html = preview_html(&tabs(), &content, workspace().root.as_deref());
+        wysiwyg_seed.set(html);
+        wysiwyg_gen.set(wysiwyg_gen() + 1);
+        cursor.set((1, 1));
+        selected_chars.set(0);
+        let to_write = content.clone();
+        spawn(async move {
+            if ui::editor::source_textarea_present().await {
+                ui::editor::force_source_text(&to_write).await;
             }
         });
     };
@@ -298,12 +313,23 @@ pub fn App() -> Element {
                 });
             }
             Command::OpenFolder => {
+                tree_loading.set(true);
                 spawn(async move {
-                    if let Some(folder) = fs::io::pick_folder().await {
-                        tree.set(fs::tree::read_dir_nodes(&folder));
-                        workspace.write().root = Some(folder);
-                        persist();
-                    }
+                    let Some(folder) = fs::io::pick_folder().await else {
+                        tree_loading.set(false);
+                        return;
+                    };
+                    let folder2 = folder.clone();
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    std::thread::spawn(move || {
+                        let nodes = fs::tree::read_dir_nodes(&folder2);
+                        let _ = tx.send(nodes);
+                    });
+                    let nodes = wait_channel(rx).await;
+                    tree.set(nodes);
+                    workspace.write().root = Some(folder);
+                    tree_loading.set(false);
+                    persist();
                 });
             }
             Command::Save => {
@@ -396,23 +422,51 @@ pub fn App() -> Element {
                 }
             }
             Command::ActivateTab(id) => {
-                flush_editor_to_tab();
-                tabs.write().activate(id);
-                load_tab_into_editor(id);
+                let prev = active_id();
+                if prev == Some(id) {
+                    return;
+                }
+                let view = workspace().view_mode;
+                spawn(async move {
+                    commit_view_to_tab(view, prev, tabs, editor_text).await;
+                    tabs.write().activate(id);
+                    load_tab_into_editor(id);
+                });
+            }
+            Command::ReorderTab { from, to } => {
+                tabs.write().reorder(from, to);
             }
             Command::NextTab => {
-                flush_editor_to_tab();
-                tabs.write().next();
-                if let Some(d) = tabs().active_doc() {
-                    load_tab_into_editor(d.id);
-                }
+                let prev = active_id();
+                let view = workspace().view_mode;
+                spawn(async move {
+                    commit_view_to_tab(view, prev, tabs, editor_text).await;
+                    tabs.write().next();
+                    if let Some(d) = tabs().active_doc() {
+                        load_tab_into_editor(d.id);
+                    }
+                });
             }
             Command::PrevTab => {
-                flush_editor_to_tab();
-                tabs.write().prev();
-                if let Some(d) = tabs().active_doc() {
-                    load_tab_into_editor(d.id);
-                }
+                let prev = active_id();
+                let view = workspace().view_mode;
+                spawn(async move {
+                    commit_view_to_tab(view, prev, tabs, editor_text).await;
+                    tabs.write().prev();
+                    if let Some(d) = tabs().active_doc() {
+                        load_tab_into_editor(d.id);
+                    }
+                });
+            }
+            Command::Duplicate => {
+                apply_source_transform(&mut editor_text, &mut tabs, &mut history, &mut hist_idx, &mut cursor, workspace().view_mode, |t, a, b| {
+                    crate::markdown::wrap::duplicate_range(t, a, b)
+                });
+            }
+            Command::MoveLine { dir } => {
+                apply_source_transform(&mut editor_text, &mut tabs, &mut history, &mut hist_idx, &mut cursor, workspace().view_mode, move |t, a, b| {
+                    crate::markdown::wrap::move_line(t, a, b, dir)
+                });
             }
             Command::Undo => {
                 let idx = hist_idx();
@@ -660,31 +714,19 @@ pub fn App() -> Element {
             ondrop: move |e| {
                 e.prevent_default();
                 let paths = ui::drop::dropped_paths(&e);
-                let notes: Vec<PathBuf> = paths
-                    .iter()
-                    .filter(|p| fs::tree::is_editable(p))
-                    .cloned()
-                    .collect();
-                let images: Vec<PathBuf> = paths
-                    .iter()
-                    .filter(|p| fs::tree::is_image(p))
-                    .cloned()
-                    .collect();
-                for p in notes {
-                    open_path(p);
+                if paths.is_empty() {
+                    return;
                 }
-                if !images.is_empty() {
-                    apply_image_paths(
-                        images,
-                        &mut editor_text,
-                        &mut tabs,
-                        &mut history,
-                        &mut hist_idx,
-                        &mut saved_snap,
-                        &mut cursor,
-                        workspace(),
-                    );
-                }
+                apply_path_insert(
+                    paths,
+                    &mut editor_text,
+                    &mut tabs,
+                    &mut history,
+                    &mut hist_idx,
+                    &mut saved_snap,
+                    &mut cursor,
+                    workspace(),
+                );
             },
             onclick: move |_| menu_open.set(None),
             onmouseup: move |_| drag.set(DragMode::None),
@@ -724,16 +766,26 @@ pub fn App() -> Element {
                         on_toggle_dir: move |p: PathBuf| {
                             tree.with_mut(|nodes| toggle_path(nodes, &p));
                         },
-                        on_search: move |(q, case_s, regex, md_only): (String, bool, bool, bool)| {
+                        on_search: move |(q, case_s, regex, open_tabs, in_project): (String, bool, bool, bool, bool)| {
                             search_query.set(q.clone());
                             search_hl.set(q.clone());
-                            if let Some(root) = workspace().root.clone() {
-                                match fs::search::search_workspace(&root, &q, case_s, regex, md_only, 500, 2000) {
-                                    Ok(hits) => search_hits.set(hits),
-                                    Err(_) => search_hits.set(Vec::new()),
+                            if in_project {
+                                if let Some(root) = workspace().root.clone() {
+                                    match fs::search::search_workspace(&root, &q, case_s, regex, true, 500, 2000) {
+                                        Ok(hits) => search_hits.set(hits),
+                                        Err(_) => search_hits.set(Vec::new()),
+                                    }
+                                } else {
+                                    search_hits.set(Vec::new());
                                 }
+                            } else if open_tabs {
+                                search_hits.set(search_open_tabs(&tabs(), &q, case_s));
                             } else {
-                                search_hits.set(Vec::new());
+                                let path = tabs()
+                                    .active_doc()
+                                    .and_then(|d| d.path.clone())
+                                    .unwrap_or_else(|| PathBuf::from("(current)"));
+                                search_hits.set(hits_in_text(&path, &editor_text(), &q, case_s));
                             }
                         },
                         on_jump: move |(line, byte)| on_cmd(Command::JumpTo { line, byte }),
@@ -758,6 +810,9 @@ pub fn App() -> Element {
                     }
                 }
                 div { class: "main-col",
+                    if tree_loading() {
+                        div { class: "loading-overlay", "{t(lang, \"status.loading\")}" }
+                    }
                     ui::toolbar::Toolbar { lang, view: w.view_mode, on_cmd }
                     if find_open() {
                         FindBar {
@@ -820,8 +875,8 @@ pub fn App() -> Element {
                                 ondragover: move |e| e.prevent_default(),
                                 ondrop: move |e| {
                                     e.prevent_default();
-                                    let paths = dropped_image_paths(&e);
-                                    apply_image_paths(
+                                    let paths = ui::drop::dropped_paths(&e);
+                                    apply_path_insert(
                                         paths,
                                         &mut editor_text,
                                         &mut tabs,
@@ -832,13 +887,16 @@ pub fn App() -> Element {
                                         workspace(),
                                     );
                                 },
-                                div { class: "pane-watermark", "{t(lang, \"pane.source\")}" }
                                 ui::editor::SourceEditor {
-                                    key: "{active_id():?}",
+                                    key: "{active_id():?}-{load_gen()}",
                                     value: editor_text,
                                     theme,
                                     lang,
                                     highlight: search_hl(),
+                                    on_cursor: move |(l, c, sel)| {
+                                        cursor.set((l, c));
+                                        selected_chars.set(sel);
+                                    },
                                 }
                             }
                             div {
@@ -863,12 +921,11 @@ pub fn App() -> Element {
                         }
                         if w.view_mode == ViewMode::Wysiwyg {
                             ui::wysiwyg::WysiwygPane {
-                                key: "{wysiwyg_gen()}",
+                                key: "{wysiwyg_gen()}-{active_id():?}",
                                 html: wysiwyg_seed(),
-                                label: t(lang, "pane.wysiwyg").to_string(),
                                 on_drop_files: move |e: DragEvent| {
-                                    let paths = dropped_image_paths(&e);
-                                    apply_image_paths(
+                                    let paths = ui::drop::dropped_paths(&e);
+                                    apply_path_insert(
                                         paths,
                                         &mut editor_text,
                                         &mut tabs,
@@ -894,7 +951,7 @@ pub fn App() -> Element {
                                 }
                             }
                         } else {
-                            ui::preview::Preview { html, label: t(lang, if w.view_mode == ViewMode::PreviewOnly { "pane.display" } else { "pane.preview" }).to_string() }
+                            ui::preview::Preview { html }
                         }
                     }
                     }
@@ -902,9 +959,12 @@ pub fn App() -> Element {
                         lang,
                         theme,
                         words,
+                        chars: text.chars().count(),
+                        selected_chars: selected_chars(),
                         line,
                         col,
                         view: w.view_mode,
+                        loading: tree_loading(),
                         on_cmd,
                     }
                 }
@@ -978,6 +1038,182 @@ pub fn App() -> Element {
             }
         }
     }
+}
+
+async fn wait_channel<T: Send + Default + 'static>(rx: std::sync::mpsc::Receiver<T>) -> T {
+    loop {
+        match rx.try_recv() {
+            Ok(v) => return v,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                let mut eval = document::eval("setTimeout(() => dioxus.send(true), 20);");
+                let _ = eval.recv::<bool>().await;
+            }
+            Err(_) => return T::default(),
+        }
+    }
+}
+
+async fn commit_view_to_tab(
+    view: ViewMode,
+    prev: Option<TabId>,
+    mut tabs: Signal<TabSet>,
+    editor_text: Signal<String>,
+) {
+    let Some(id) = prev else {
+        return;
+    };
+    let content = match view {
+        ViewMode::Wysiwyg => {
+            if let Some(html) = ui::editor::wysiwyg_html().await {
+                html_to_markdown(&html)
+            } else {
+                editor_text()
+            }
+        }
+        ViewMode::Split => {
+            if ui::editor::source_textarea_present().await {
+                ui::editor::read_source_snapshot().await.text
+            } else {
+                editor_text()
+            }
+        }
+        ViewMode::PreviewOnly => editor_text(),
+    };
+    tabs.with_mut(|t| {
+        if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+            d.content = content;
+        }
+    });
+}
+
+fn apply_source_transform(
+    editor_text: &mut Signal<String>,
+    tabs: &mut Signal<TabSet>,
+    history: &mut Signal<Vec<String>>,
+    hist_idx: &mut Signal<isize>,
+    cursor: &mut Signal<(usize, usize)>,
+    view: ViewMode,
+    f: impl Fn(&str, usize, usize) -> crate::markdown::wrap::WrapResult + Copy + 'static,
+) {
+    if view == ViewMode::PreviewOnly {
+        return;
+    }
+    let mut editor_text = *editor_text;
+    let mut tabs = *tabs;
+    let mut history = *history;
+    let mut hist_idx = *hist_idx;
+    let mut cursor = *cursor;
+    spawn(async move {
+        let snap = ui::editor::read_source_snapshot().await;
+        let text = if snap.text.is_empty() { editor_text() } else { snap.text.clone() };
+        let from = utf16_to_byte(&text, snap.from);
+        let to = utf16_to_byte(&text, snap.to);
+        let result = f(&text, from, to);
+        apply_text_result(
+            result,
+            snap.scroll_top,
+            snap.scroll_left,
+            &mut editor_text,
+            &mut tabs,
+            &mut history,
+            &mut hist_idx,
+            &mut cursor,
+        );
+        if view == ViewMode::Wysiwyg {
+            // source snapshot may be empty; editor_text was updated
+        }
+    });
+}
+
+fn hits_in_text(path: &Path, text: &str, q: &str, case_s: bool) -> Vec<SearchHit> {
+    fs::search::find_in_text(text, q, case_s)
+        .into_iter()
+        .map(|(line, start, end)| SearchHit {
+            path: path.to_path_buf(),
+            line,
+            start,
+            end,
+            excerpt: text
+                .lines()
+                .nth(line.saturating_sub(1))
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(120)
+                .collect(),
+        })
+        .collect()
+}
+
+fn search_open_tabs(tabs: &TabSet, q: &str, case_s: bool) -> Vec<SearchHit> {
+    let mut hits = Vec::new();
+    for d in &tabs.docs {
+        let path = d
+            .path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(d.title("untitled")));
+        hits.extend(hits_in_text(&path, &d.content, q, case_s));
+    }
+    hits
+}
+
+fn apply_path_insert(
+    paths: Vec<PathBuf>,
+    editor_text: &mut Signal<String>,
+    tabs: &mut Signal<TabSet>,
+    history: &mut Signal<Vec<String>>,
+    hist_idx: &mut Signal<isize>,
+    saved_snap: &mut Signal<Option<ui::editor::SourceSnapshot>>,
+    cursor: &mut Signal<(usize, usize)>,
+    workspace: Workspace,
+) {
+    if paths.is_empty() {
+        return;
+    }
+    if workspace.view_mode == ViewMode::PreviewOnly {
+        return;
+    }
+    let block = paths
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if workspace.view_mode == ViewMode::Wysiwyg {
+        let html = html_escape_lite(&block);
+        spawn(async move {
+            ui::editor::wysiwyg_exec("insertText", &html).await;
+        });
+    }
+    let mut editor_text = *editor_text;
+    let mut tabs = *tabs;
+    let mut history = *history;
+    let mut hist_idx = *hist_idx;
+    let mut cursor = *cursor;
+    let mut saved_snap = *saved_snap;
+    spawn(async move {
+        let snap = match saved_snap.take() {
+            Some(s) => s,
+            None => ui::editor::read_source_snapshot().await,
+        };
+        let text = if snap.text.is_empty() { editor_text() } else { snap.text.clone() };
+        let from = utf16_to_byte(&text, snap.from);
+        let to = utf16_to_byte(&text, snap.to);
+        let result = wrap::insert_snippet(&text, from, to, &block, 0, block.len());
+        apply_text_result(
+            result,
+            snap.scroll_top,
+            snap.scroll_left,
+            &mut editor_text,
+            &mut tabs,
+            &mut history,
+            &mut hist_idx,
+            &mut cursor,
+        );
+    });
+}
+
+fn html_escape_lite(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 fn close_many_now(
@@ -1061,6 +1297,7 @@ fn selected_utf16(snap: &ui::editor::SourceSnapshot) -> String {
     snap.text.get(start..end).unwrap_or("").to_string()
 }
 
+#[allow(dead_code)]
 fn dropped_image_paths(e: &DragEvent) -> Vec<PathBuf> {
     ui::drop::dropped_image_paths(e)
 }
@@ -1172,6 +1409,7 @@ fn apply_link_insert(
     apply_text_result(result, snap.scroll_top, snap.scroll_left, editor_text, tabs, history, hist_idx, cursor);
 }
 
+#[allow(dead_code)]
 fn apply_image_paths(
     paths: Vec<PathBuf>,
     editor_text: &mut Signal<String>,
@@ -1316,6 +1554,19 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
     }
     let shift = mods.shift();
     let alt = mods.alt();
+    match e.key() {
+        Key::ArrowUp if !shift && !alt => {
+            e.prevent_default();
+            on_cmd(Command::MoveLine { dir: -1 });
+            return;
+        }
+        Key::ArrowDown if !shift && !alt => {
+            e.prevent_default();
+            on_cmd(Command::MoveLine { dir: 1 });
+            return;
+        }
+        _ => {}
+    }
     let ch = match e.key() {
         Key::Tab => {
             e.prevent_default();
@@ -1335,6 +1586,7 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
         return;
     }
     let handled = match (ch.as_str(), shift, alt) {
+        ("d", false, false) => Some(Command::Duplicate),
         ("n", false, false) => Some(Command::NewTab),
         ("o", true, false) => Some(Command::OpenFolder),
         ("o", false, false) => Some(Command::OpenFile),

@@ -45,10 +45,41 @@ pub async fn pick_save_file(suggested: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 pub async fn pick_folder() -> Option<PathBuf> {
-    rfd::AsyncFileDialog::new()
+    let picked = rfd::AsyncFileDialog::new()
         .pick_folder()
         .await
-        .map(|f| f.path().to_path_buf())
+        .map(|f| f.path().to_path_buf())?;
+    Some(resolve_folder_path(picked))
+}
+
+fn resolve_folder_path(p: PathBuf) -> PathBuf {
+    if p.is_dir() {
+        return p;
+    }
+    let raw = p.to_string_lossy();
+    let looks_desktop = raw.contains("Desktop")
+        || raw.contains("::{")
+        || raw.contains("Moniker")
+        || raw.ends_with("Desktop.");
+    if looks_desktop {
+        if let Some(d) = desktop_dir() {
+            return d;
+        }
+    }
+    p.canonicalize().unwrap_or(p)
+}
+
+fn desktop_dir() -> Option<PathBuf> {
+    if let Some(dirs) = directories::UserDirs::new() {
+        if let Some(d) = dirs.desktop_dir() {
+            if d.is_dir() {
+                return Some(d.to_path_buf());
+            }
+        }
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let d = PathBuf::from(home).join("Desktop");
+    d.is_dir().then_some(d)
 }
 
 pub async fn pick_image() -> Option<PathBuf> {

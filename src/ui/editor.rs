@@ -12,15 +12,19 @@ pub struct SourceSnapshot {
 }
 
 #[component]
-pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang, highlight: String) -> Element {
+pub fn SourceEditor(
+    value: Signal<String>,
+    theme: Theme,
+    lang: Lang,
+    highlight: String,
+    on_cursor: EventHandler<(usize, usize, usize)>,
+) -> Element {
     let _ = (theme, lang);
     let text = value();
     let line_count = text.lines().count().max(1);
     let hl_html = highlight_html(&text, &highlight);
+    let mut seeded = use_signal(|| false);
 
-    // Keep the uncontrolled textarea in sync when Rust state is filled
-    // after mount (open file, first paint). Skip if the DOM already matches
-    // so typing and toolbar wraps do not reset the view.
     use_effect(move || {
         let current = value();
         spawn(async move {
@@ -48,10 +52,19 @@ pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang, highlight: 
                     onmounted: move |_| {
                         let initial = value();
                         spawn(async move {
-                            seed_source_if_empty(&initial).await;
+                            force_source_text(&initial).await;
+                            seeded.set(true);
                         });
                     },
-                    oninput: move |e| value.set(e.value()),
+                    oninput: move |e| {
+                        if seeded() {
+                            value.set(e.value());
+                        }
+                    },
+                    onclick: move |_| report_cursor(on_cursor),
+                    onkeyup: move |_| report_cursor(on_cursor),
+                    onselect: move |_| report_cursor(on_cursor),
+                    onmouseup: move |_| report_cursor(on_cursor),
                     onscroll: move |_| {
                         let _ = document::eval(
                             r#"
@@ -67,6 +80,27 @@ pub fn SourceEditor(value: Signal<String>, theme: Theme, lang: Lang, highlight: 
             }
         }
     }
+}
+
+fn report_cursor(on_cursor: EventHandler<(usize, usize, usize)>) {
+    spawn(async move {
+        let snap = read_source_snapshot().await;
+        let from = snap.from.min(snap.to);
+        let to = snap.from.max(snap.to);
+        let a = crate::markdown::wrap::utf16_to_byte(&snap.text, from);
+        let b = crate::markdown::wrap::utf16_to_byte(&snap.text, to);
+        let (line, col) = crate::markdown::wrap::line_col_at(&snap.text, a);
+        let selected = if a == b {
+            0
+        } else {
+            snap.text.get(a..b).map(|s| s.chars().count()).unwrap_or(0)
+        };
+        on_cursor.call((line, col, selected));
+    });
+}
+
+pub async fn force_source_text(text: &str) {
+    set_source_text_preserving_view(text, 0, 0, 0.0, 0.0).await;
 }
 
 fn highlight_html(text: &str, query: &str) -> String {
@@ -96,6 +130,15 @@ fn highlight_html(text: &str, query: &str) -> String {
     }
     out.push_str(&esc(&text[i..]));
     out
+}
+
+pub async fn source_textarea_present() -> bool {
+    let mut eval = document::eval(
+        r#"
+        dioxus.send(!!document.getElementById('source-input'));
+        "#,
+    );
+    eval.recv::<bool>().await.ok().unwrap_or(false)
 }
 
 pub async fn read_source_snapshot() -> SourceSnapshot {
@@ -163,6 +206,7 @@ pub async fn set_cm_selection(from: usize, to: usize) {
 
 /// Replace textarea content and restore the previous view (scroll) plus caret.
 /// Never lets the browser scroll the caret into view.
+#[allow(dead_code)]
 pub async fn seed_source_if_empty(text: &str) {
     sync_source_from_signal(text).await;
 }

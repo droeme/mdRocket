@@ -14,14 +14,14 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
             if !hide_fmt {
                 div { class: "group",
                     ToolBtn {
-                        label: "⧉".to_string(),
+                        label: "▢▢".to_string(),
                         title: tip("view.split", "Ctrl+Shift+V"),
                         active: view == ViewMode::Split,
                         wide: false,
                         onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Split))
                     }
                     ToolBtn {
-                        label: "W".to_string(),
+                        label: "▢".to_string(),
                         title: tip("view.wysiwyg", "Ctrl+Shift+W"),
                         active: view == ViewMode::Wysiwyg,
                         wide: false,
@@ -75,7 +75,7 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
                 ToolBtn {
                     label: t(lang, "view.edit").to_string(),
                     title: t(lang, "view.edit").to_string(),
-                    active: false,
+                    active: true,
                     wide: true,
                     onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Wysiwyg)),
                 }
@@ -83,7 +83,7 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
                 ToolBtn {
                     label: t(lang, "view.preview").to_string(),
                     title: tip("view.preview", "Ctrl+Shift+P"),
-                    active: false,
+                    active: true,
                     wide: true,
                     onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::PreviewOnly)),
                 }

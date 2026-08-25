@@ -19,7 +19,7 @@ pub fn Sidebar(
     on_cmd: EventHandler<Command>,
     on_open_path: EventHandler<PathBuf>,
     on_toggle_dir: EventHandler<PathBuf>,
-    on_search: EventHandler<(String, bool, bool, bool)>,
+    on_search: EventHandler<(String, bool, bool, bool, bool)>,
     on_jump: EventHandler<(usize, usize)>,
     on_open_hit: EventHandler<SearchHit>,
     on_clear_search: EventHandler<()>,
@@ -156,13 +156,14 @@ fn SearchPanel(
     query: String,
     hits: Vec<SearchHit>,
     has_folder: bool,
-    on_search: EventHandler<(String, bool, bool, bool)>,
+    on_search: EventHandler<(String, bool, bool, bool, bool)>,
     on_open_hit: EventHandler<SearchHit>,
 ) -> Element {
     let mut q = use_signal(|| query);
     let mut case_s = use_signal(|| false);
     let mut regex = use_signal(|| false);
     let mut all_files = use_signal(|| false);
+    let mut open_tabs = use_signal(|| false);
     rsx! {
         div { class: "search-panel",
             input {
@@ -172,24 +173,30 @@ fn SearchPanel(
                 oninput: move |e| q.set(e.value()),
                 onkeydown: move |e| {
                     if e.key() == Key::Enter {
-                        on_search.call((q(), case_s(), regex(), !all_files()));
+                        on_search.call((q(), case_s(), regex(), open_tabs(), all_files()));
                     }
                 }
             }
-            label { class: "search-opt",
-                span { "{t(lang, \"search.case\")}" }
-                input { r#type: "checkbox", checked: case_s(), onchange: move |_| case_s.set(!case_s()) }
-            }
-            label { class: "search-opt",
-                span { "{t(lang, \"search.regex\")}" }
-                input { r#type: "checkbox", checked: regex(), onchange: move |_| regex.set(!regex()) }
-            }
-            label { class: "search-opt",
-                span { "{t(lang, \"search.all_files\")}" }
-                input { r#type: "checkbox", checked: all_files(), onchange: move |_| all_files.set(!all_files()) }
+            table { class: "search-opts",
+                tr {
+                    td { "{t(lang, \"search.case\")}" }
+                    td { class: "cb", input { r#type: "checkbox", checked: case_s(), onchange: move |_| case_s.set(!case_s()) } }
+                }
+                tr {
+                    td { "{t(lang, \"search.regex\")}" }
+                    td { class: "cb", input { r#type: "checkbox", checked: regex(), onchange: move |_| regex.set(!regex()) } }
+                }
+                tr {
+                    td { "{t(lang, \"search.open_tabs\")}" }
+                    td { class: "cb", input { r#type: "checkbox", checked: open_tabs(), onchange: move |_| open_tabs.set(!open_tabs()) } }
+                }
+                tr {
+                    td { "{t(lang, \"search.all_files\")}" }
+                    td { class: "cb", input { r#type: "checkbox", checked: all_files(), onchange: move |_| all_files.set(!all_files()) } }
+                }
             }
             button { class: "wide",
-                onclick: move |_| on_search.call((q(), case_s(), regex(), !all_files())),
+                onclick: move |_| on_search.call((q(), case_s(), regex(), open_tabs(), all_files())),
                 "{t(lang, \"view.search\")}"
             }
             if !has_folder {
