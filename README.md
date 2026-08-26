@@ -5,7 +5,7 @@ Rust + Dioxus 0.7, plattformübergreifend (Windows, macOS, Linux).
 
 ## Funktionen
 
-- Geteilte Ansicht (Quelle + Live-Vorschau), WYSIWYG und Lesemodus (letzter Modus bleibt beim Start erhalten)
+- Geteilte Ansicht (Quelle + Live-Vorschau) und WYSIWYG
 - Mehrere Tabs, Werkzeugleiste, Einfügen-Menü, Tastenkürzel
 - Projektordner-Baum (`.md` und `.txt`), Gliederung, Suche mit Hervorhebung
 - Export als HTML und PDF (direkte Datei, ohne Druckdialog)
@@ -49,7 +49,6 @@ Windows kann unsignierte Programme beim ersten Start als unbekannt markieren. Ei
 | Speichern | Ctrl+S |
 | Suchen | Ctrl+F (Esc schließt) |
 | Geteilte Ansicht | Ctrl+Shift+V |
-| Lesemodus | Ctrl+Shift+P |
 | WYSIWYG | Ctrl+Shift+W |
 | PDF-Export | Ctrl+E |
 

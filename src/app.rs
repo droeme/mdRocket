@@ -119,7 +119,6 @@ pub fn App() -> Element {
         let q = search_hl();
         let view = workspace().view_mode;
         let kind = match view {
-            ViewMode::PreviewOnly => "preview",
             ViewMode::Wysiwyg => "wysiwyg",
             ViewMode::Split => "",
         };
@@ -137,7 +136,6 @@ pub fn App() -> Element {
         c.sidebar_visible = w.sidebar_visible;
         c.sidebar_mode = w.sidebar_mode;
         c.view_mode = w.view_mode;
-        c.last_edit_mode = w.last_edit_mode;
         c.sidebar_width = w.sidebar_width;
         c.split_ratio = w.split_ratio;
         c.last_folder = w.root.clone();
@@ -521,9 +519,6 @@ pub fn App() -> Element {
                 }
                 let view = workspace().view_mode;
                 if matches!(&action, crate::commands::FormatAction::Snippet(crate::commands::SnippetKind::Image)) {
-                    if view == ViewMode::PreviewOnly {
-                        return;
-                    }
                     spawn(async move {
                         let snap = ui::editor::read_source_snapshot().await;
                         let selected = selected_utf16(&snap);
@@ -533,9 +528,6 @@ pub fn App() -> Element {
                     return;
                 }
                 if matches!(&action, crate::commands::FormatAction::Snippet(crate::commands::SnippetKind::Link)) {
-                    if view == ViewMode::PreviewOnly {
-                        return;
-                    }
                     spawn(async move {
                         let snap = ui::editor::read_source_snapshot().await;
                         let selected = selected_utf16(&snap);
@@ -549,9 +541,6 @@ pub fn App() -> Element {
                         let (cmd, val) = wysiwyg_cmd(&action);
                         ui::editor::wysiwyg_exec(&cmd, &val).await;
                     });
-                    return;
-                }
-                if view == ViewMode::PreviewOnly {
                     return;
                 }
                 spawn(async move {
@@ -621,13 +610,7 @@ pub fn App() -> Element {
                     wysiwyg_seed.set(html);
                     wysiwyg_gen.set(wysiwyg_gen() + 1);
                 }
-                {
-                    let mut w = workspace.write();
-                    if matches!(mode, ViewMode::Split | ViewMode::Wysiwyg) {
-                        w.last_edit_mode = mode;
-                    }
-                    w.view_mode = mode;
-                }
+                workspace.write().view_mode = mode;
                 persist();
             }
             Command::FindInFile | Command::FindReplaceInFile => {
@@ -691,7 +674,6 @@ pub fn App() -> Element {
     let outline = outline::build_outline(&text);
     let split_class = match w.view_mode {
         ViewMode::Split => "split",
-        ViewMode::PreviewOnly => "split preview-only",
         ViewMode::Wysiwyg => "split wysiwyg-only",
     };
 
@@ -701,11 +683,7 @@ pub fn App() -> Element {
     rsx! {
         style { dangerous_inner_html: "{APP_CSS}" }
         div {
-            class: format!(
-                "app-root {}{}",
-                theme.css_class(),
-                if w.view_mode.is_reading() { " reading" } else { "" }
-            ),
+            class: "app-root {theme.css_class()}",
             tabindex: "0",
             style: "--sidebar-w: {sidebar_w}px; --split-pct: {split_pct}%",
             onkeydown: move |e| {
@@ -820,7 +798,7 @@ pub fn App() -> Element {
                     if tree_loading() {
                         div { class: "loading-overlay", "{t(lang, \"status.loading\")}" }
                     }
-                    ui::toolbar::Toolbar { lang, view: w.view_mode, last_edit: w.last_edit_mode, on_cmd }
+                    ui::toolbar::Toolbar { lang, view: w.view_mode, on_cmd }
                     if find_open() {
                         FindBar {
                             lang,
@@ -875,7 +853,7 @@ pub fn App() -> Element {
                     div { class: "empty-editor", "{t(lang, \"tabs.empty\")}" }
                     } else {
                     div { class: "{split_class}",
-                        if w.view_mode != ViewMode::PreviewOnly && w.view_mode != ViewMode::Wysiwyg {
+                        if w.view_mode != ViewMode::Wysiwyg {
                             div {
                                 class: "source-pane",
                                 ondragenter: move |e| e.prevent_default(),
@@ -970,7 +948,6 @@ pub fn App() -> Element {
                         selected_chars: selected_chars(),
                         line,
                         col,
-                        view: w.view_mode,
                         loading: tree_loading(),
                         on_cmd,
                     }
@@ -1084,7 +1061,6 @@ async fn commit_view_to_tab(
                 editor_text()
             }
         }
-        ViewMode::PreviewOnly => editor_text(),
     };
     tabs.with_mut(|t| {
         if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
@@ -1102,9 +1078,6 @@ fn apply_source_transform(
     view: ViewMode,
     f: impl Fn(&str, usize, usize) -> crate::markdown::wrap::WrapResult + Copy + 'static,
 ) {
-    if view == ViewMode::PreviewOnly {
-        return;
-    }
     let mut editor_text = *editor_text;
     let mut tabs = *tabs;
     let mut history = *history;
@@ -1175,9 +1148,6 @@ fn apply_path_insert(
     workspace: Workspace,
 ) {
     if paths.is_empty() {
-        return;
-    }
-    if workspace.view_mode == ViewMode::PreviewOnly {
         return;
     }
     let block = paths
@@ -1431,9 +1401,6 @@ fn apply_image_paths(
         return;
     }
     let view = workspace.view_mode;
-    if view == ViewMode::PreviewOnly {
-        return;
-    }
     let mut snippets = Vec::new();
     let mut htmls = Vec::new();
     for p in &paths {
@@ -1639,7 +1606,6 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
         ("h", false, false) => Some(Command::FindReplaceInFile),
         ("f", true, false) => Some(Command::WorkspaceSearch),
         ("f", false, false) => Some(Command::FindInFile),
-        ("p", true, false) => Some(Command::SetViewMode(ViewMode::PreviewOnly)),
         ("1", false, false) => Some(Command::Format(FormatAction::PrefixLines {
             prefix: crate::markdown::wrap::LinePrefix::Heading(1),
         })),
@@ -1732,7 +1698,6 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
             }
             Menu { lang, id: "view", title: "menu.view", open,
                 {item("view.split", "Ctrl+Shift+V", Command::SetViewMode(ViewMode::Split))}
-                {item("view.preview", "Ctrl+Shift+P", Command::SetViewMode(ViewMode::PreviewOnly))}
                 {item("view.wysiwyg", "Ctrl+Shift+W", Command::SetViewMode(ViewMode::Wysiwyg))}
                 div { class: "sep" }
                 {item("view.sidebar", "Ctrl+\\", Command::ToggleSidebar)}

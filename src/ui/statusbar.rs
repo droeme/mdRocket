@@ -1,7 +1,6 @@
 use crate::commands::Command;
 use crate::config::Theme;
 use crate::i18n::{t, Lang};
-use crate::state::workspace::ViewMode;
 use dioxus::prelude::*;
 
 #[component]
@@ -13,7 +12,6 @@ pub fn StatusBar(
     selected_chars: usize,
     line: usize,
     col: usize,
-    view: ViewMode,
     loading: bool,
     on_cmd: EventHandler<Command>,
 ) -> Element {
@@ -26,9 +24,7 @@ pub fn StatusBar(
         div { class: "statusbar",
             span { "{t(lang, \"status.words\")} {words}" }
             span { "{char_label}" }
-            if !view.is_reading() {
-                span { "Ln {line}, Col {col}" }
-            }
+            span { "Ln {line}, Col {col}" }
             span { "UTF-8" }
             span { "{t(lang, \"status.gfm\")}" }
             if loading {

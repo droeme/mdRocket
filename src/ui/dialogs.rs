@@ -245,7 +245,6 @@ fn ShortcutsTable(lang: Lang) -> Element {
         ("cmd.find", "Ctrl+F"),
         ("fmt.code", "Ctrl+D / Ctrl+↑↓"),
         ("view.split", "Ctrl+Shift+V"),
-        ("view.preview", "Ctrl+Shift+P"),
         ("view.wysiwyg", "Ctrl+Shift+W"),
         ("cmd.export_pdf", "Ctrl+E"),
     ];
