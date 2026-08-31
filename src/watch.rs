@@ -28,6 +28,7 @@ struct Hub {
     open: Mutex<Vec<(PathBuf, u64, u64)>>,
     ignore_until: Mutex<HashMap<PathBuf, Instant>>,
     events: Mutex<Vec<WatchEvent>>,
+    hwnd: Mutex<isize>,
 }
 
 fn hub() -> &'static Hub {
@@ -37,7 +38,19 @@ fn hub() -> &'static Hub {
         open: Mutex::new(Vec::new()),
         ignore_until: Mutex::new(HashMap::new()),
         events: Mutex::new(Vec::new()),
+        hwnd: Mutex::new(0),
     })
+}
+
+pub fn set_hwnd(hwnd: isize) {
+    if let Ok(mut g) = hub().hwnd.lock() {
+        *g = hwnd;
+    }
+}
+
+pub fn bring_to_foreground() {
+    let hwnd = hub().hwnd.lock().ok().map(|g| *g).unwrap_or(0);
+    force_foreground(hwnd);
 }
 
 fn push_event(ev: WatchEvent) {
@@ -75,7 +88,8 @@ pub fn ignore_path(path: PathBuf, for_ms: u64) {
 /// Bind the local IPC port. Returns `false` if another instance is already running
 /// (paths were forwarded; the caller should exit).
 pub fn claim_instance(files: &[PathBuf]) -> bool {
-    if let Some(port) = read_port() {
+    if let Some((port, pid)) = read_port() {
+        allow_foreground(pid);
         if send_to(port, files) {
             return false;
         }
@@ -98,9 +112,12 @@ pub fn claim_instance(files: &[PathBuf]) -> bool {
     true
 }
 
-fn read_port() -> Option<u16> {
+fn read_port() -> Option<(u16, u32)> {
     let text = std::fs::read_to_string(ipc_port_file()?).ok()?;
-    text.trim().parse().ok()
+    let mut lines = text.lines();
+    let port = lines.next()?.trim().parse().ok()?;
+    let pid = lines.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    Some((port, pid))
 }
 
 fn write_port(port: u16) {
@@ -110,10 +127,13 @@ fn write_port(port: u16) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, port.to_string());
+    let _ = std::fs::write(path, format!("{port}\n{}", std::process::id()));
 }
 
 fn handle_ipc(stream: TcpStream) {
+    // Steal focus immediately, while the launching process still holds
+    // AllowSetForegroundWindow rights. Waiting for the UI poll is too late.
+    bring_to_foreground();
     let mut paths = Vec::new();
     let reader = BufReader::new(stream);
     for line in reader.lines().map_while(Result::ok) {
@@ -205,4 +225,109 @@ fn is_ignored(path: &PathBuf, now: Instant) -> bool {
         g.iter()
             .any(|(p, until)| paths_eq(p, path) && *until > now)
     })
+}
+
+#[cfg(windows)]
+fn allow_foreground(pid: u32) {
+    if pid == 0 {
+        unsafe {
+            AllowSetForegroundWindow(ASFW_ANY);
+        }
+        return;
+    }
+    unsafe {
+        AllowSetForegroundWindow(pid);
+    }
+}
+
+#[cfg(not(windows))]
+fn allow_foreground(_pid: u32) {}
+
+#[cfg(windows)]
+fn force_foreground(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let h = hwnd as *mut core::ffi::c_void;
+        if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        }
+        ShowWindow(h, SW_SHOW);
+        let fg = GetForegroundWindow();
+        if !fg.is_null() && fg != h {
+            let mut fg_pid = 0u32;
+            let fg_tid = GetWindowThreadProcessId(fg, &mut fg_pid);
+            let mut own_pid = 0u32;
+            let own_tid = GetWindowThreadProcessId(h, &mut own_pid);
+            AttachThreadInput(own_tid, fg_tid, 1);
+            SetWindowPos(
+                h,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            SetWindowPos(
+                h,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+            AttachThreadInput(own_tid, fg_tid, 0);
+        } else {
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn force_foreground(_hwnd: isize) {}
+
+#[cfg(windows)]
+type HWND = *mut core::ffi::c_void;
+#[cfg(windows)]
+type BOOL = i32;
+#[cfg(windows)]
+type DWORD = u32;
+#[cfg(windows)]
+type UINT = u32;
+
+#[cfg(windows)]
+const SW_RESTORE: i32 = 9;
+#[cfg(windows)]
+const SW_SHOW: i32 = 5;
+#[cfg(windows)]
+const SWP_NOSIZE: UINT = 0x0001;
+#[cfg(windows)]
+const SWP_NOMOVE: UINT = 0x0002;
+#[cfg(windows)]
+const SWP_SHOWWINDOW: UINT = 0x0040;
+#[cfg(windows)]
+const ASFW_ANY: DWORD = u32::MAX;
+#[cfg(windows)]
+const HWND_TOPMOST: HWND = -1isize as HWND;
+#[cfg(windows)]
+const HWND_NOTOPMOST: HWND = -2isize as HWND;
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetForegroundWindow(h: HWND) -> BOOL;
+    fn ShowWindow(h: HWND, n: i32) -> BOOL;
+    fn BringWindowToTop(h: HWND) -> BOOL;
+    fn IsIconic(h: HWND) -> BOOL;
+    fn AllowSetForegroundWindow(pid: DWORD) -> BOOL;
+    fn GetWindowThreadProcessId(h: HWND, pid: *mut DWORD) -> DWORD;
+    fn AttachThreadInput(id_attach: DWORD, id_attach_to: DWORD, f: BOOL) -> BOOL;
+    fn GetForegroundWindow() -> HWND;
+    fn SetWindowPos(h: HWND, insert: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: UINT) -> BOOL;
 }

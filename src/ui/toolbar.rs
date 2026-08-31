@@ -5,7 +5,7 @@ use crate::state::workspace::ViewMode;
 use dioxus::prelude::*;
 
 #[component]
-pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Element {
+pub fn Toolbar(lang: Lang, view: ViewMode, find_open: bool, on_cmd: EventHandler<Command>) -> Element {
     let tip = |key: &'static str, accel: &str| format!("{} ({accel})", t(lang, key));
 
     rsx! {
@@ -62,7 +62,7 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
                     wide: false,
                     onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Wysiwyg))
                 }
-                ToolBtn { label: "🔍".to_string(), title: tip("cmd.find", "Ctrl+F"), active: false, wide: false,
+                ToolBtn { label: "🔍".to_string(), title: tip("cmd.find", "Ctrl+F"), active: find_open, wide: false,
                     onclick: move |_| on_cmd.call(Command::FindInFile) }
             }
         }

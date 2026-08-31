@@ -101,6 +101,11 @@ pub fn App() -> Element {
     use_hook(|| {
         crate::watch::set_root(workspace.read().root.clone());
         publish_open_stamps(&tabs());
+        #[cfg(windows)]
+        {
+            use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+            crate::watch::set_hwnd(dioxus::desktop::window().window.hwnd());
+        }
     });
 
     use_effect(move || {
@@ -331,10 +336,10 @@ pub fn App() -> Element {
                 for ev in events {
                     match ev {
                         crate::watch::WatchEvent::Focus => {
-                            dioxus::desktop::window().set_focus();
+                            raise_window();
                         }
                         crate::watch::WatchEvent::IncomingFiles(paths) => {
-                            dioxus::desktop::window().set_focus();
+                            raise_window();
                             for p in paths {
                                 open_path(p);
                             }
@@ -703,7 +708,16 @@ pub fn App() -> Element {
                 workspace.write().view_mode = mode;
                 persist();
             }
-            Command::FindInFile | Command::FindReplaceInFile => {
+            Command::FindInFile => {
+                if find_open() {
+                    find_open.set(false);
+                    search_hl.set(String::new());
+                } else {
+                    find_open.set(true);
+                    search_hl.set(find_query());
+                }
+            }
+            Command::FindReplaceInFile => {
                 find_open.set(true);
                 search_hl.set(find_query());
             }
@@ -894,7 +908,7 @@ pub fn App() -> Element {
                     if tree_loading() {
                         div { class: "loading-overlay", "{t(lang, \"status.loading\")}" }
                     }
-                    ui::toolbar::Toolbar { lang, view: w.view_mode, on_cmd }
+                    ui::toolbar::Toolbar { lang, view: w.view_mode, find_open: find_open(), on_cmd }
                     if find_open() {
                         FindBar {
                             lang,
@@ -1446,6 +1460,19 @@ fn push_history(history: &mut Signal<Vec<String>>, hist_idx: &mut Signal<isize>,
     }
     hist_idx.set((h.len() as isize) - 1);
     history.set(h);
+}
+
+fn raise_window() {
+    let desktop = dioxus::desktop::window();
+    desktop.set_minimized(false);
+    desktop.set_visible(true);
+    desktop.set_focus();
+    #[cfg(windows)]
+    {
+        use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+        crate::watch::set_hwnd(desktop.window.hwnd());
+    }
+    crate::watch::bring_to_foreground();
 }
 
 fn publish_open_stamps(tabs: &TabSet) {
