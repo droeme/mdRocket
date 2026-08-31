@@ -122,6 +122,7 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseTab { id: m.id, force: false }); }, "{t(lang, \"cmd.close_tab\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseLeft { id: m.id, force: false }); }, "{t(lang, \"cmd.close_left\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseRight { id: m.id, force: false }); }, "{t(lang, \"cmd.close_right\")}" }
+                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseOthers { id: m.id, force: false }); }, "{t(lang, \"cmd.close_others\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseAll { force: false }); }, "{t(lang, \"cmd.close_all\")}" }
                 }
             }

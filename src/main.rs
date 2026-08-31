@@ -19,13 +19,39 @@ use dioxus::desktop::tao::window::Icon;
 use dioxus::desktop::{Config, WindowBuilder};
 use std::borrow::Cow;
 use std::fs as stdfs;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 fn window_icon() -> Option<Icon> {
     const RGBA: &[u8] = include_bytes!("../assets/branding/icon-64.rgba");
     Icon::from_rgba(RGBA.to_vec(), 64, 64).ok()
 }
 
+static START_FILES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+pub fn startup_files() -> &'static [PathBuf] {
+    START_FILES.get().map(|v| v.as_slice()).unwrap_or(&[])
+}
+
+fn collect_startup_files() -> Vec<PathBuf> {
+    std::env::args()
+        .skip(1)
+        .filter_map(|raw| {
+            if raw.starts_with('-') {
+                return None;
+            }
+            let p = PathBuf::from(raw);
+            if p.is_file() && crate::fs::tree::is_editable(&p) {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn main() {
+    let _ = START_FILES.set(collect_startup_files());
     let css = include_str!("../assets/main.css");
     let saved = config::load();
     let w = saved.window_w.clamp(900.0, 4000.0);

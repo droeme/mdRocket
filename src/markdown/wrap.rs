@@ -28,28 +28,13 @@ pub fn wrap_inline(text: &str, start: usize, end: usize, prefix: &str, suffix: &
         && selected.len() >= prefix.len() + suffix.len()
     {
         let inner = &selected[prefix.len()..selected.len() - suffix.len()];
-        let new_text = format!("{before}{inner}{after}");
-        let new_start = start;
-        let new_end = start + inner.len();
-        return WrapResult {
-            text: new_text,
-            selection_start: new_start,
-            selection_end: new_end,
-        };
+        return strip_markers(text, start, end, inner);
     }
 
-    if selected.is_empty()
-        && before.ends_with(prefix)
-        && after.starts_with(suffix)
-    {
-        let new_before = &text[..start - prefix.len()];
-        let new_after = &text[end + suffix.len()..];
-        let pos = new_before.len();
-        return WrapResult {
-            text: format!("{new_before}{new_after}"),
-            selection_start: pos,
-            selection_end: pos,
-        };
+    if markers_surround(before, after, prefix, suffix) {
+        let from = start - prefix.len();
+        let to = end + suffix.len();
+        return strip_markers(text, from, to, selected);
     }
 
     let wrapped = format!("{prefix}{selected}{suffix}");
@@ -58,13 +43,36 @@ pub fn wrap_inline(text: &str, start: usize, end: usize, prefix: &str, suffix: &
     let inner_end = inner_start + selected.len();
     WrapResult {
         text: new_text,
-        selection_start: if selected.is_empty() {
-            inner_start
-        } else {
-            inner_start
-        },
+        selection_start: inner_start,
         selection_end: inner_end,
     }
+}
+
+fn strip_markers(text: &str, from: usize, to: usize, inner: &str) -> WrapResult {
+    let new_text = format!("{}{}{}", &text[..from], inner, &text[to..]);
+    WrapResult {
+        text: new_text,
+        selection_start: from,
+        selection_end: from + inner.len(),
+    }
+}
+
+fn markers_surround(before: &str, after: &str, prefix: &str, suffix: &str) -> bool {
+    if prefix.is_empty() || suffix.is_empty() {
+        return false;
+    }
+    if !before.ends_with(prefix) || !after.starts_with(suffix) {
+        return false;
+    }
+    // `*` must not unwrap a surrounding `**` pair.
+    if prefix == "*" && suffix == "*" {
+        let rest_before = &before[..before.len() - prefix.len()];
+        let rest_after = &after[suffix.len()..];
+        if rest_before.ends_with('*') && rest_after.starts_with('*') {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn wrap_block(text: &str, start: usize, end: usize, fence: &str) -> WrapResult {
@@ -411,6 +419,34 @@ mod tests {
         assert_eq!(&r.text[r.selection_start..r.selection_end], "world");
         let r2 = wrap_inline(&r.text, r.selection_start - 2, r.selection_end + 2, "**", "**");
         assert_eq!(r2.text, "hello world");
+        assert_eq!(&r2.text[r2.selection_start..r2.selection_end], "world");
+    }
+
+    #[test]
+    fn wrap_unwrap_keeps_inner_selection() {
+        let r = wrap_inline("hello world", 6, 11, "**", "**");
+        let r2 = wrap_inline(&r.text, r.selection_start, r.selection_end, "**", "**");
+        assert_eq!(r2.text, "hello world");
+        assert_eq!(r2.selection_start, 6);
+        assert_eq!(r2.selection_end, 11);
+        assert_eq!(&r2.text[r2.selection_start..r2.selection_end], "world");
+    }
+
+    #[test]
+    fn wrap_empty_then_unwrap() {
+        let r = wrap_inline("ab", 1, 1, "**", "**");
+        assert_eq!(r.text, "a****b");
+        let r2 = wrap_inline(&r.text, r.selection_start, r.selection_end, "**", "**");
+        assert_eq!(r2.text, "ab");
+        assert_eq!(r2.selection_start, 1);
+        assert_eq!(r2.selection_end, 1);
+    }
+
+    #[test]
+    fn italic_does_not_unwrap_bold() {
+        let text = "a**x**b";
+        let r = wrap_inline(text, 3, 4, "*", "*");
+        assert_eq!(r.text, "a***x***b");
     }
 
     #[test]

@@ -82,6 +82,10 @@ impl TabSet {
         self.docs.iter().map(|d| d.id).collect()
     }
 
+    pub fn ids_to_close_others(&self, id: TabId) -> Vec<TabId> {
+        self.docs.iter().filter(|d| d.id != id).map(|d| d.id).collect()
+    }
+
     pub fn ids_to_close_left(&self, id: TabId) -> Vec<TabId> {
         match self.docs.iter().position(|d| d.id == id) {
             Some(idx) => self.docs[..idx].iter().map(|d| d.id).collect(),

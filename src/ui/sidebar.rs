@@ -1,6 +1,6 @@
 use crate::commands::Command;
 use crate::fs::search::SearchHit;
-use crate::fs::tree::{self, FsNode};
+use crate::fs::tree::{self as tree, FsNode};
 use crate::i18n::{t, Lang};
 use crate::markdown::outline::OutlineNode;
 use crate::state::workspace::SidebarMode;
@@ -34,9 +34,15 @@ pub fn Sidebar(
             div { class: "sidebar-header",
                 span { "{title}" }
                 if mode == SidebarMode::Files {
-                    button { class: "folder-btn", title: t(lang, "cmd.open_folder"),
-                        onclick: move |_| on_cmd.call(Command::OpenFolder),
-                        "📁"
+                    div { class: "header-actions",
+                        button { class: "folder-btn", title: t(lang, "files.refresh"),
+                            onclick: move |_| on_cmd.call(Command::RefreshFolder),
+                            "↻"
+                        }
+                        button { class: "folder-btn", title: t(lang, "cmd.open_folder"),
+                            onclick: move |_| on_cmd.call(Command::OpenFolder),
+                            "📁"
+                        }
                     }
                 }
                 if mode == SidebarMode::Search {
@@ -49,15 +55,15 @@ pub fn Sidebar(
             div { class: "sidebar-body",
                 match mode {
                     SidebarMode::Files => rsx! {
+                        if !folder_label.is_empty() {
+                            div { class: "folder-path", title: "{folder_label}", "{folder_label}" }
+                        }
                         if tree.is_empty() {
                             div { class: "empty-state",
                                 "{t(lang, \"files.empty\")}"
-                                if !folder_label.is_empty() {
-                                    div { "{folder_label}" }
-                                }
                             }
                         }
-                        FileTree { nodes: tree, depth: 0, on_open_path, on_toggle_dir }
+                        FileTree { nodes: tree, depth: 0, lang, on_open_path, on_toggle_dir, on_cmd }
                     },
                     SidebarMode::Outline => rsx! {
                         if outline.is_empty() {
@@ -85,37 +91,86 @@ pub fn Sidebar(
 fn FileTree(
     nodes: Vec<FsNode>,
     depth: u32,
+    lang: Lang,
     on_open_path: EventHandler<PathBuf>,
     on_toggle_dir: EventHandler<PathBuf>,
+    on_cmd: EventHandler<Command>,
 ) -> Element {
+    let mut menu = use_signal(|| None::<(PathBuf, f64, f64)>);
     rsx! {
         for node in nodes.into_iter() {
             {
                 let path = node.path.clone();
+                let path_menu = path.clone();
                 let is_dir = node.is_dir;
                 let pad = 8 + depth * 14;
                 let children = node.children.clone();
                 let expanded = children.is_some();
+                let name = node.name.clone();
                 rsx! {
                     div {
                         class: "tree-row",
                         style: "padding-left: {pad}px",
                         onclick: move |_| {
+                            menu.set(None);
                             if is_dir {
                                 on_toggle_dir.call(path.clone());
                             } else if tree::is_editable(&path) {
                                 on_open_path.call(path.clone());
                             }
                         },
+                        oncontextmenu: move |e| {
+                            if is_dir {
+                                return;
+                            }
+                            e.prevent_default();
+                            e.stop_propagation();
+                            let c = e.client_coordinates();
+                            menu.set(Some((path_menu.clone(), c.x, c.y)));
+                        },
                         span { class: "twist",
                             if is_dir {
                                 if expanded { "▾" } else { "▸" }
                             }
                         }
-                        span { class: "label", "{node.name}" }
+                        span { class: "label", "{name}" }
                     }
                     if let Some(ch) = children {
-                        FileTree { nodes: ch, depth: depth + 1, on_open_path, on_toggle_dir }
+                        FileTree { nodes: ch, depth: depth + 1, lang, on_open_path, on_toggle_dir, on_cmd }
+                    }
+                }
+            }
+        }
+        if let Some((path, x, y)) = menu() {
+            {
+                let dup = path.clone();
+                let del = path.clone();
+                rsx! {
+                    div {
+                        class: "tab-menu-backdrop",
+                        onmousedown: move |e| {
+                            e.stop_propagation();
+                            menu.set(None);
+                        },
+                    }
+                    div {
+                        class: "tab-menu",
+                        style: "left: {x}px; top: {y}px",
+                        onmousedown: move |e| e.stop_propagation(),
+                        button {
+                            onclick: move |_| {
+                                menu.set(None);
+                                on_cmd.call(Command::DuplicateFs { path: dup.clone() });
+                            },
+                            "{t(lang, \"files.duplicate\")}"
+                        }
+                        button {
+                            onclick: move |_| {
+                                menu.set(None);
+                                on_cmd.call(Command::DeleteFs { path: del.clone() });
+                            },
+                            "{t(lang, \"files.delete\")}"
+                        }
                     }
                 }
             }

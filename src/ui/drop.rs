@@ -34,6 +34,19 @@ pub fn first_dropped_path(e: &DragEvent) -> Option<PathBuf> {
     dropped_paths(e).into_iter().next()
 }
 
+pub fn split_editable(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut notes = Vec::new();
+    let mut other = Vec::new();
+    for p in paths {
+        if p.is_file() && crate::fs::tree::is_editable(&p) {
+            notes.push(p);
+        } else if !p.as_os_str().is_empty() {
+            other.push(p);
+        }
+    }
+    (notes, other)
+}
+
 fn usable_path(p: &PathBuf) -> bool {
     if p.as_os_str().is_empty() {
         return false;

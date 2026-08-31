@@ -31,6 +31,7 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
             div { class: "group",
                 ToolBtn { label: "B".to_string(), title: tip("fmt.bold", "Ctrl+B"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "**", suffix: "**" })) }
                 ToolBtn { label: "I".to_string(), title: tip("fmt.italic", "Ctrl+I"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "*", suffix: "*" })) }
+                ToolBtn { label: "U".to_string(), title: tip("fmt.underline", "Ctrl+U"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "<u>", suffix: "</u>" })) }
                 ToolBtn { label: "S".to_string(), title: tip("fmt.strike", "Ctrl+Shift+X"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "~~", suffix: "~~" })) }
             }
             div { class: "group",
@@ -49,9 +50,10 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
             div { class: "group",
                 ToolBtn { label: "🔗".to_string(), title: tip("fmt.link", "Ctrl+L"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Link))) }
                 ToolBtn { label: "🖼".to_string(), title: tip("fmt.image", "Ctrl+Shift+I"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Image))) }
+                ToolBtn { label: t(lang, "fmt.path").to_string(), title: t(lang, "fmt.path").to_string(), active: false, wide: true, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Path))) }
             }
             div { class: "group",
-                ToolBtn { label: "•".to_string(), title: tip("fmt.ul", "Ctrl+U"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::PrefixLines { prefix: LinePrefix::Bullet })) }
+                ToolBtn { label: "•".to_string(), title: t(lang, "fmt.ul").to_string(), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::PrefixLines { prefix: LinePrefix::Bullet })) }
                 ToolBtn { label: "1.".to_string(), title: tip("fmt.ol", "Ctrl+Shift+0"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::PrefixLines { prefix: LinePrefix::Ordered })) }
                 ToolBtn { label: "☑".to_string(), title: tip("fmt.task", "Ctrl+Shift+T"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::PrefixLines { prefix: LinePrefix::Task })) }
             }

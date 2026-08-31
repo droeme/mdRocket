@@ -15,8 +15,12 @@ pub enum Command {
     SaveAs,
     CloseTab { id: TabId, force: bool },
     CloseAll { force: bool },
+    CloseOthers { id: TabId, force: bool },
     CloseLeft { id: TabId, force: bool },
     CloseRight { id: TabId, force: bool },
+    RefreshFolder,
+    DuplicateFs { path: std::path::PathBuf },
+    DeleteFs { path: std::path::PathBuf },
     ActivateTab(TabId),
     ReorderTab { from: TabId, to: TabId },
     Format(FormatAction),
@@ -60,6 +64,7 @@ pub enum SnippetKind {
     Footnote,
     Timestamp,
     DefList,
+    Path,
 }
 
 pub fn apply_format(text: &str, start: usize, end: usize, action: &FormatAction) -> WrapResult {
@@ -108,5 +113,6 @@ fn apply_snippet(text: &str, start: usize, end: usize, kind: SnippetKind) -> Wra
             insert_snippet(text, start, end, &ts, 0, ts.len())
         }
         SnippetKind::DefList => insert_snippet(text, start, end, "Term\n: Definition\n", 0, 4),
+        SnippetKind::Path => insert_snippet(text, start, end, "", 0, 0),
     }
 }

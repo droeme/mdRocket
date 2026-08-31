@@ -218,3 +218,68 @@ pub fn expand(node: &mut FsNode) {
         node.children = Some(read_dir_nodes(&node.path));
     }
 }
+
+pub fn expanded_paths(nodes: &[FsNode]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    collect_expanded(nodes, &mut out);
+    out
+}
+
+fn collect_expanded(nodes: &[FsNode], out: &mut Vec<PathBuf>) {
+    for n in nodes {
+        if n.is_dir {
+            if let Some(ch) = &n.children {
+                out.push(n.path.clone());
+                collect_expanded(ch, out);
+            }
+        }
+    }
+}
+
+pub fn restore_expanded(nodes: &mut [FsNode], expanded: &[PathBuf]) {
+    for n in nodes {
+        if n.is_dir && expanded.iter().any(|p| p == &n.path) {
+            expand(n);
+            if let Some(ch) = n.children.as_mut() {
+                restore_expanded(ch, expanded);
+            }
+        }
+    }
+}
+
+/// Stable fingerprint of editable files under `dir` (path + mtime + size).
+pub fn dir_fingerprint(dir: &Path) -> String {
+    let mut items = Vec::new();
+    collect_fingerprint(dir, &mut items, 0);
+    items.sort();
+    items.join("\n")
+}
+
+fn collect_fingerprint(dir: &Path, items: &mut Vec<String>, depth: u8) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if is_hidden_dir(&name) || (name.starts_with('.') && name != ".gitignore") {
+                continue;
+            }
+            collect_fingerprint(&path, items, depth + 1);
+        } else if is_editable(&path) {
+            let meta = entry.metadata().ok();
+            let mtime = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let len = meta.map(|m| m.len()).unwrap_or(0);
+            items.push(format!("{}|{mtime}|{len}", path.display()));
+        }
+    }
+}

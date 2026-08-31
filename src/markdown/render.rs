@@ -180,7 +180,7 @@ pub fn sanitize(html: &str) -> String {
         .add_tags([
             "input", "del", "ins", "table", "thead", "tbody", "tr", "th", "td", "hr", "sup",
             "section", "img", "pre", "code", "blockquote", "ul", "ol", "li", "p", "h1", "h2",
-            "h3", "h4", "h5", "h6", "a", "em", "strong", "br", "span", "div",
+            "h3", "h4", "h5", "h6", "a", "em", "strong", "u", "br", "span", "div",
         ])
         .add_tag_attributes("input", ["type", "checked", "disabled"])
         .add_tag_attributes("img", ["src", "alt", "title"])

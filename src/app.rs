@@ -77,6 +77,13 @@ pub fn App() -> Element {
                 }
             }
         }
+        for p in crate::startup_files() {
+            if p.is_file() {
+                if let Ok(text) = fs::io::read_text(p) {
+                    t.open_path(p, text);
+                }
+            }
+        }
         if let Some(doc) = t.active_doc() {
             active_id.set(Some(doc.id));
             editor_text.set(doc.content.clone());
@@ -89,6 +96,29 @@ pub fn App() -> Element {
             wysiwyg_seed.set(html);
             wysiwyg_gen.set(1);
         }
+    });
+
+    use_hook(|| {
+        spawn(async move {
+            let mut last = workspace()
+                .root
+                .as_ref()
+                .map(|r| fs::tree::dir_fingerprint(r))
+                .unwrap_or_default();
+            loop {
+                let mut eval = document::eval("setTimeout(() => dioxus.send(true), 1800);");
+                let _ = eval.recv::<bool>().await;
+                let Some(root) = workspace().root.clone() else {
+                    last.clear();
+                    continue;
+                };
+                let fp = fs::tree::dir_fingerprint(&root);
+                if fp != last {
+                    last = fp;
+                    reload_project_tree(tree, &root);
+                }
+            }
+        });
     });
 
     use_effect(move || {
@@ -199,11 +229,16 @@ pub fn App() -> Element {
     let mut apply_saved = move |id: TabId, path: PathBuf, written: String| {
         tabs.with_mut(|t| {
             if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
-                d.path = Some(path);
+                d.path = Some(path.clone());
                 d.saved_content.clone_from(&written);
             }
         });
         persist();
+        if let Some(root) = workspace().root.clone() {
+            if path_in_root(&path, Some(&root)) {
+                reload_project_tree(tree, &root);
+            }
+        }
     };
 
     let mut finish_pending_after_save = move || {
@@ -225,9 +260,7 @@ pub fn App() -> Element {
                         let snapshot = tabs().docs.iter().find(|d| d.id == *id).cloned();
                         if let Some(d) = snapshot {
                             if let Some(p) = d.path {
-                                if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")) {
-                                    let _ = fs::io::write_text(&p, &d.content);
-                                }
+                                let _ = fs::io::write_text(&p, &d.content);
                             }
                         }
                     }
@@ -291,11 +324,6 @@ pub fn App() -> Element {
         if let Ok(text) = fs::io::read_text(&path) {
             let id = tabs.write().open_path(&path, text);
             load_tab_into_editor(id);
-            if let Some(parent) = path.parent() {
-                let folder = parent.to_path_buf();
-                tree.set(fs::tree::read_dir_nodes(&folder));
-                workspace.write().root = Some(folder);
-            }
             persist();
         }
     };
@@ -336,12 +364,7 @@ pub fn App() -> Element {
                 });
             }
             Command::Save => {
-                let force_as = tabs()
-                    .active_doc()
-                    .and_then(|d| d.path.as_ref())
-                    .and_then(|p| p.extension())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-                do_save(force_as, false);
+                do_save(false, false);
             }
             Command::SaveAs => {
                 do_save(true, false);
@@ -379,6 +402,18 @@ pub fn App() -> Element {
             Command::CloseAll { force } => {
                 flush_editor_to_tab();
                 if close_many_now(tabs().ids_to_close_all(), force, tabs, pending, dialog, config().language) {
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                    persist();
+                }
+            }
+            Command::CloseOthers { id, force } => {
+                flush_editor_to_tab();
+                if close_many_now(tabs().ids_to_close_others(id), force, tabs, pending, dialog, config().language) {
                     if let Some(doc) = tabs().active_doc() {
                         load_tab_into_editor(doc.id);
                     } else {
@@ -427,6 +462,22 @@ pub fn App() -> Element {
             Command::ReorderTab { from, to } => {
                 tabs.write().reorder(from, to);
                 persist();
+            }
+            Command::RefreshFolder => {
+                if let Some(root) = workspace().root.clone() {
+                    reload_project_tree(tree, &root);
+                }
+            }
+            Command::DuplicateFs { path } => {
+                if let Ok(dest) = fs::io::duplicate_file(&path) {
+                    if let Some(root) = workspace().root.clone() {
+                        reload_project_tree(tree, &root);
+                    }
+                    open_path(dest);
+                }
+            }
+            Command::DeleteFs { path } => {
+                dialog.set(Some(Dialog::ConfirmDelete { path }));
             }
             Command::NextTab => {
                 let prev = active_id();
@@ -518,6 +569,14 @@ pub fn App() -> Element {
                     return;
                 }
                 let view = workspace().view_mode;
+                if matches!(&action, crate::commands::FormatAction::Snippet(crate::commands::SnippetKind::Path)) {
+                    spawn(async move {
+                        let snap = ui::editor::read_source_snapshot().await;
+                        saved_snap.set(Some(snap));
+                        dialog.set(Some(Dialog::InsertPath));
+                    });
+                    return;
+                }
                 if matches!(&action, crate::commands::FormatAction::Snippet(crate::commands::SnippetKind::Image)) {
                     spawn(async move {
                         let snap = ui::editor::read_source_snapshot().await;
@@ -702,16 +761,22 @@ pub fn App() -> Element {
                 if paths.is_empty() {
                     return;
                 }
-                apply_path_insert(
-                    paths,
-                    &mut editor_text,
-                    &mut tabs,
-                    &mut history,
-                    &mut hist_idx,
-                    &mut saved_snap,
-                    &mut cursor,
-                    workspace(),
-                );
+                let (notes, other) = ui::drop::split_editable(paths);
+                for p in notes {
+                    open_path(p);
+                }
+                if !other.is_empty() {
+                    apply_path_insert(
+                        other,
+                        &mut editor_text,
+                        &mut tabs,
+                        &mut history,
+                        &mut hist_idx,
+                        &mut saved_snap,
+                        &mut cursor,
+                        workspace(),
+                    );
+                }
             },
             onclick: move |_| menu_open.set(None),
             onmouseup: move |_| drag.set(DragMode::None),
@@ -861,16 +926,22 @@ pub fn App() -> Element {
                                 ondrop: move |e| {
                                     e.prevent_default();
                                     let paths = ui::drop::dropped_paths(&e);
-                                    apply_path_insert(
-                                        paths,
-                                        &mut editor_text,
-                                        &mut tabs,
-                                        &mut history,
-                                        &mut hist_idx,
-                                        &mut saved_snap,
-                                        &mut cursor,
-                                        workspace(),
-                                    );
+                                    let (notes, other) = ui::drop::split_editable(paths);
+                                    for p in notes {
+                                        open_path(p);
+                                    }
+                                    if !other.is_empty() {
+                                        apply_path_insert(
+                                            other,
+                                            &mut editor_text,
+                                            &mut tabs,
+                                            &mut history,
+                                            &mut hist_idx,
+                                            &mut saved_snap,
+                                            &mut cursor,
+                                            workspace(),
+                                        );
+                                    }
                                 },
                                 ui::editor::SourceEditor {
                                     key: "{active_id():?}-{load_gen()}",
@@ -910,16 +981,22 @@ pub fn App() -> Element {
                                 html: wysiwyg_seed(),
                                 on_drop_files: move |e: DragEvent| {
                                     let paths = ui::drop::dropped_paths(&e);
-                                    apply_path_insert(
-                                        paths,
-                                        &mut editor_text,
-                                        &mut tabs,
-                                        &mut history,
-                                        &mut hist_idx,
-                                        &mut saved_snap,
-                                        &mut cursor,
-                                        workspace(),
-                                    );
+                                    let (notes, other) = ui::drop::split_editable(paths);
+                                    for p in notes {
+                                        open_path(p);
+                                    }
+                                    if !other.is_empty() {
+                                        apply_path_insert(
+                                            other,
+                                            &mut editor_text,
+                                            &mut tabs,
+                                            &mut history,
+                                            &mut hist_idx,
+                                            &mut saved_snap,
+                                            &mut cursor,
+                                            workspace(),
+                                        );
+                                    }
                                 },
                                 on_input: move |_| {
                                     spawn(async move {
@@ -1018,6 +1095,42 @@ pub fn App() -> Element {
                         &mut cursor,
                         workspace().view_mode,
                     );
+                },
+                on_insert_path: move |raw: String| {
+                    dialog.set(None);
+                    apply_path_insert(
+                        vec![PathBuf::from(raw)],
+                        &mut editor_text,
+                        &mut tabs,
+                        &mut history,
+                        &mut hist_idx,
+                        &mut saved_snap,
+                        &mut cursor,
+                        workspace(),
+                    );
+                },
+                on_delete_file: move |path: PathBuf| {
+                    dialog.set(None);
+                    let _ = std::fs::remove_file(&path);
+                    let ids: Vec<_> = tabs()
+                        .docs
+                        .iter()
+                        .filter(|d| d.path.as_deref() == Some(path.as_path()))
+                        .map(|d| d.id)
+                        .collect();
+                    for id in ids {
+                        tabs.write().close(id);
+                    }
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                    if let Some(root) = workspace().root.clone() {
+                        reload_project_tree(tree, &root);
+                    }
+                    persist();
                 },
             }
         }
@@ -1247,6 +1360,22 @@ fn push_history(history: &mut Signal<Vec<String>>, hist_idx: &mut Signal<isize>,
     history.set(h);
 }
 
+fn path_in_root(path: &Path, root: Option<&Path>) -> bool {
+    let Some(root) = root else {
+        return false;
+    };
+    let p = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let r = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    p.starts_with(r)
+}
+
+fn reload_project_tree(mut tree: Signal<Vec<FsNode>>, root: &Path) {
+    let expanded = fs::tree::expanded_paths(&tree());
+    let mut nodes = fs::tree::read_dir_nodes(root);
+    fs::tree::restore_expanded(&mut nodes, &expanded);
+    tree.set(nodes);
+}
+
 fn toggle_path(nodes: &mut [FsNode], path: &Path) {
     for n in nodes.iter_mut() {
         if n.path == path {
@@ -1454,6 +1583,7 @@ fn wysiwyg_cmd(action: &FormatAction) -> (String, String) {
         FormatAction::WrapInline { prefix, .. } if *prefix == "**" => ("bold".into(), String::new()),
         FormatAction::WrapInline { prefix, .. } if *prefix == "*" => ("italic".into(), String::new()),
         FormatAction::WrapInline { prefix, .. } if *prefix == "~~" => ("strikeThrough".into(), String::new()),
+        FormatAction::WrapInline { prefix, .. } if *prefix == "<u>" => ("underline".into(), String::new()),
         FormatAction::WrapInline { prefix, .. } if *prefix == "`" => {
             ("insertHTML".into(), "<code>code</code>".into())
         }
@@ -1487,9 +1617,9 @@ fn wysiwyg_cmd(action: &FormatAction) -> (String, String) {
                 "insertHTML".into(),
                 "<dl><dt>Term</dt><dd>Definition</dd></dl>".into(),
             ),
-            crate::commands::SnippetKind::Link | crate::commands::SnippetKind::Image => {
-                ("insertText".into(), String::new())
-            }
+            crate::commands::SnippetKind::Link
+            | crate::commands::SnippetKind::Image
+            | crate::commands::SnippetKind::Path => ("insertText".into(), String::new()),
         },
         FormatAction::WrapInline { .. } => ("insertText".into(), String::new()),
     }
@@ -1588,8 +1718,9 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
             prefix: crate::markdown::wrap::LinePrefix::Quote,
         })),
         ("k", false, false) => Some(Command::Format(FormatAction::WrapBlock { fence: "```" })),
-        ("u", false, false) => Some(Command::Format(FormatAction::PrefixLines {
-            prefix: crate::markdown::wrap::LinePrefix::Bullet,
+        ("u", false, false) => Some(Command::Format(FormatAction::WrapInline {
+            prefix: "<u>",
+            suffix: "</u>",
         })),
         ("0", true, false) => Some(Command::Format(FormatAction::PrefixLines {
             prefix: crate::markdown::wrap::LinePrefix::Ordered,
@@ -1673,6 +1804,7 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
             Menu { lang, id: "insert", title: "menu.insert", open,
                 {item("fmt.bold", "Ctrl+B", Command::Format(FormatAction::WrapInline { prefix: "**", suffix: "**" }))}
                 {item("fmt.italic", "Ctrl+I", Command::Format(FormatAction::WrapInline { prefix: "*", suffix: "*" }))}
+                {item("fmt.underline", "Ctrl+U", Command::Format(FormatAction::WrapInline { prefix: "<u>", suffix: "</u>" }))}
                 {item("fmt.strike", "Ctrl+Shift+X", Command::Format(FormatAction::WrapInline { prefix: "~~", suffix: "~~" }))}
                 {item("fmt.quote", "Ctrl+Q", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Quote }))}
                 {item("fmt.code", "Ctrl+`", Command::Format(FormatAction::WrapInline { prefix: "`", suffix: "`" }))}
@@ -1687,6 +1819,7 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
                 div { class: "sep" }
                 {item("fmt.link", "Ctrl+L", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Link)))}
                 {item("fmt.image", "Ctrl+Shift+I", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Image)))}
+                {item("fmt.path", "", Command::Format(FormatAction::Snippet(crate::commands::SnippetKind::Path)))}
                 {item("fmt.ul", "Ctrl+U", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Bullet }))}
                 {item("fmt.ol", "Ctrl+Shift+0", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Ordered }))}
                 {item("fmt.task", "Ctrl+Shift+T", Command::Format(FormatAction::PrefixLines { prefix: crate::markdown::wrap::LinePrefix::Task }))}

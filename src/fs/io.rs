@@ -31,10 +31,14 @@ pub async fn pick_open_file() -> Option<PathBuf> {
 pub async fn pick_save_file(suggested: Option<PathBuf>) -> Option<PathBuf> {
     let mut dlg = rfd::AsyncFileDialog::new()
         .add_filter("Markdown", &["md", "markdown"])
+        .add_filter("Text", &["txt"])
         .add_filter("All", &["*"]);
     if let Some(p) = suggested {
-        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
-        dlg = dlg.set_file_name(format!("{name}.md"));
+        let name = p
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document.md".into());
+        dlg = dlg.set_file_name(name);
         if let Some(parent) = p.parent() {
             dlg = dlg.set_directory(parent);
         }
@@ -42,6 +46,48 @@ pub async fn pick_save_file(suggested: Option<PathBuf>) -> Option<PathBuf> {
         dlg = dlg.set_file_name("document.md");
     }
     dlg.save_file().await.map(|f| f.path().to_path_buf())
+}
+
+pub async fn pick_any_file() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .add_filter("All", &["*"])
+        .pick_file()
+        .await
+        .map(|f| f.path().to_path_buf())
+}
+
+pub fn unique_copy_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "datei".into());
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let mut i = 0u32;
+    loop {
+        let name = if i == 0 {
+            format!("{stem} - Kopie{ext}")
+        } else {
+            format!("{stem} - Kopie ({}){ext}", i + 1)
+        };
+        let candidate = parent.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        i += 1;
+        if i > 999 {
+            return candidate;
+        }
+    }
+}
+
+pub fn duplicate_file(path: &Path) -> io::Result<PathBuf> {
+    let dest = unique_copy_path(path);
+    fs::copy(path, &dest)?;
+    Ok(dest)
 }
 
 pub async fn pick_folder() -> Option<PathBuf> {
@@ -159,6 +205,13 @@ mod tests {
     fn dest_wraps_spaces() {
         assert_eq!(md_link_dest("a b.png"), "<a b.png>");
         assert_eq!(md_link_dest("a.png"), "a.png");
+    }
+
+    #[test]
+    fn unique_copy_names() {
+        let p = Path::new("no-such-folder-xyz/hello.md");
+        let first = unique_copy_path(p);
+        assert_eq!(first.file_name().unwrap().to_string_lossy(), "hello - Kopie.md");
     }
 }
 

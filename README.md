@@ -12,7 +12,7 @@ Rust + Dioxus 0.7, plattformübergreifend (Windows, macOS, Linux).
 - Deutsch/Englisch, Hell/Dunkel
 - Info-Dialog mit Version und Buildzeit
 
-`.txt`-Dateien können geöffnet, nach dem Bearbeiten aber nur als Markdown (`.md`) gespeichert werden.
+`.txt`-Dateien können geöffnet und als Text gespeichert werden. `.md`/`.txt` per Doppelklick, Drag-and-Drop oder Datei öffnen in den Editor laden.
 
 ## Bauen und starten
 
@@ -45,7 +45,7 @@ Windows kann unsignierte Programme beim ersten Start als unbekannt markieren. Ei
 
 | Aktion | Windows/Linux |
 |---|---|
-| Fett / Kursiv | Ctrl+B / Ctrl+I |
+| Fett / Kursiv / Unterstrichen | Ctrl+B / Ctrl+I / Ctrl+U |
 | Speichern | Ctrl+S |
 | Suchen | Ctrl+F (Esc schließt) |
 | Geteilte Ansicht | Ctrl+Shift+V |

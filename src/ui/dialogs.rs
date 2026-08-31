@@ -10,6 +10,8 @@ pub enum Dialog {
     Shortcuts,
     InsertImage { selected: String },
     InsertLink { selected: String },
+    InsertPath,
+    ConfirmDelete { path: std::path::PathBuf },
 }
 
 #[component]
@@ -23,6 +25,8 @@ pub fn DialogHost(
     on_close: EventHandler<()>,
     on_insert_image: EventHandler<(String, String)>,
     on_insert_link: EventHandler<(String, String)>,
+    on_insert_path: EventHandler<String>,
+    on_delete_file: EventHandler<std::path::PathBuf>,
 ) -> Element {
     let Some(dlg) = dialog else {
         return rsx! {};
@@ -69,17 +73,51 @@ pub fn DialogHost(
                         on_insert: move |pair| on_insert_link.call(pair),
                     }
                 },
+                Dialog::InsertPath => rsx! {
+                    PathGrabber {
+                        lang,
+                        on_cancel: move |_| on_close.call(()),
+                        on_insert: move |p| on_insert_path.call(p),
+                    }
+                },
+                Dialog::ConfirmDelete { path } => {
+                    let shown = path.display().to_string();
+                    let to_delete = path.clone();
+                    rsx! {
+                        div { class: "modal", onclick: move |e| e.stop_propagation(),
+                            h2 { "{t(lang, \"dlg.delete_title\")}" }
+                            p { "{t(lang, \"dlg.delete_body\")}" }
+                            p { class: "delete-path", "{shown}" }
+                            div { class: "modal-actions",
+                                button { onclick: move |_| on_close.call(()), "{t(lang, \"dlg.cancel\")}" }
+                                button { class: "primary", onclick: move |_| on_delete_file.call(to_delete.clone()), "{t(lang, \"dlg.delete\")}" }
+                            }
+                        }
+                    }
+                },
             }
         }
     }
 }
 
 #[component]
+fn info_icon_src() -> String {
+    use base64::Engine;
+    const PNG: &[u8] = include_bytes!("../../Anforderungen/icon.png");
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(PNG)
+    )
+}
+
+#[component]
 fn InfoDialog(lang: Lang, on_close: EventHandler<()>) -> Element {
     let developer = format!("© {}", version::DEVELOPER_NAME);
+    let icon = info_icon_src();
     rsx! {
         div { class: "modal info-dialog", onclick: move |e| e.stop_propagation(),
             h2 { "{t(lang, \"dlg.info\")}" }
+            img { class: "app-icon", src: "{icon}", alt: "{version::APP_NAME}" }
             div { class: "app-title", "{version::APP_NAME}" }
             div { class: "meta", "{t(lang, \"dlg.version\")} {version::VERSION}" }
             div { class: "meta", "{t(lang, \"dlg.build\")} {version::BUILD_TIMESTAMP}" }
@@ -176,6 +214,64 @@ fn ImageGrabber(
 }
 
 #[component]
+fn PathGrabber(
+    lang: Lang,
+    on_cancel: EventHandler<()>,
+    on_insert: EventHandler<String>,
+) -> Element {
+    let mut src = use_signal(String::new);
+    let insert = move |_| {
+        let s = src().trim().to_string();
+        if s.is_empty() {
+            return;
+        }
+        on_insert.call(s);
+    };
+    rsx! {
+        div {
+            class: "modal image-grabber",
+            onclick: move |e| e.stop_propagation(),
+            h2 { "{t(lang, \"dlg.path_title\")}" }
+            div {
+                class: "drop-zone",
+                ondragenter: move |e| e.prevent_default(),
+                ondragover: move |e| e.prevent_default(),
+                ondrop: move |e| {
+                    e.prevent_default();
+                    if let Some(p) = crate::ui::drop::first_dropped_path(&e) {
+                        src.set(p.to_string_lossy().into_owned());
+                    }
+                },
+                "{t(lang, \"dlg.path_drop\")}"
+            }
+            button { class: "wide-pick",
+                onclick: move |_| {
+                    spawn(async move {
+                        if let Some(p) = crate::fs::io::pick_any_file().await {
+                            src.set(p.to_string_lossy().into_owned());
+                        }
+                    });
+                },
+                "{t(lang, \"dlg.path_file\")}"
+            }
+            label { class: "field",
+                span { "{t(lang, \"dlg.path_value\")}" }
+                input {
+                    r#type: "text",
+                    value: "{src}",
+                    oninput: move |e| src.set(e.value()),
+                    onkeydown: move |e| if e.key() == Key::Enter { insert(()); },
+                }
+            }
+            div { class: "modal-actions",
+                button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
+                button { class: "primary", onclick: move |_| insert(()), "{t(lang, \"dlg.insert\")}" }
+            }
+        }
+    }
+}
+
+#[component]
 fn LinkPrompt(
     lang: Lang,
     selected: String,
@@ -235,6 +331,7 @@ fn ShortcutsTable(lang: Lang) -> Element {
     let rows = [
         ("fmt.bold", "Ctrl+B"),
         ("fmt.italic", "Ctrl+I"),
+        ("fmt.underline", "Ctrl+U"),
         ("fmt.strike", "Ctrl+Shift+X"),
         ("fmt.quote", "Ctrl+Q"),
         ("fmt.codeblock", "Ctrl+K"),
