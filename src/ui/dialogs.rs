@@ -12,6 +12,7 @@ pub enum Dialog {
     InsertLink { selected: String },
     InsertPath,
     ConfirmDelete { path: std::path::PathBuf },
+    ExternalChange { id: crate::state::document::TabId, path: std::path::PathBuf },
 }
 
 #[component]
@@ -27,12 +28,24 @@ pub fn DialogHost(
     on_insert_link: EventHandler<(String, String)>,
     on_insert_path: EventHandler<String>,
     on_delete_file: EventHandler<std::path::PathBuf>,
+    on_reload_external: EventHandler<crate::state::document::TabId>,
+    on_keep_external: EventHandler<crate::state::document::TabId>,
 ) -> Element {
     let Some(dlg) = dialog else {
         return rsx! {};
     };
+    let backdrop_keep = match &dlg {
+        Dialog::ExternalChange { id, .. } => Some(*id),
+        _ => None,
+    };
     rsx! {
-        div { class: "modal-backdrop", onclick: move |_| on_close.call(()),
+        div { class: "modal-backdrop", onclick: move |_| {
+            if let Some(id) = backdrop_keep {
+                on_keep_external.call(id);
+            } else {
+                on_close.call(());
+            }
+        },
             match dlg {
                 Dialog::Unsaved { message } => rsx! {
                     div { class: "modal", onclick: move |e| e.stop_propagation(),
@@ -78,6 +91,20 @@ pub fn DialogHost(
                         lang,
                         on_cancel: move |_| on_close.call(()),
                         on_insert: move |p| on_insert_path.call(p),
+                    }
+                },
+                Dialog::ExternalChange { id, path } => {
+                    let shown = path.display().to_string();
+                    rsx! {
+                        div { class: "modal", onclick: move |e| e.stop_propagation(),
+                            h2 { "{t(lang, \"dlg.reload_title\")}" }
+                            p { "{t(lang, \"dlg.reload_body\")}" }
+                            p { class: "delete-path", "{shown}" }
+                            div { class: "modal-actions",
+                                button { onclick: move |_| on_keep_external.call(id), "{t(lang, \"dlg.reload_no\")}" }
+                                button { class: "primary", onclick: move |_| on_reload_external.call(id), "{t(lang, \"dlg.reload_yes\")}" }
+                            }
+                        }
                     }
                 },
                 Dialog::ConfirmDelete { path } => {

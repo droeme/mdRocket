@@ -12,6 +12,7 @@ mod markdown;
 mod state;
 mod ui;
 mod version;
+mod watch;
 
 use crate::markdown::render::url_to_path;
 use dioxus::desktop::tao::dpi::{LogicalSize, PhysicalPosition};
@@ -51,7 +52,11 @@ fn collect_startup_files() -> Vec<PathBuf> {
 }
 
 fn main() {
-    let _ = START_FILES.set(collect_startup_files());
+    let files = collect_startup_files();
+    if !watch::claim_instance(&files) {
+        return;
+    }
+    let _ = START_FILES.set(files);
     let css = include_str!("../assets/main.css");
     let saved = config::load();
     let w = saved.window_w.clamp(900.0, 4000.0);

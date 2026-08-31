@@ -86,8 +86,10 @@ IDI_ICON1 ICON "{ico_posix}"
 
     match status {
         Ok(s) if s.success() && obj_path.is_file() => {
-            // Pass the object on the link line so LTO cannot drop it.
-            println!("cargo:rustc-link-arg={}", obj_path.display());
+            // Keep the COFF object alive under LTO so the .rsrc icon survives.
+            println!("cargo:rustc-link-arg-bins=-Wl,--whole-archive");
+            println!("cargo:rustc-link-arg-bins={}", obj_path.display());
+            println!("cargo:rustc-link-arg-bins=-Wl,--no-whole-archive");
         }
         Ok(s) => {
             println!("cargo:warning=windres failed with status {s}; Windows icon not embedded");

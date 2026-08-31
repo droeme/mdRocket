@@ -257,6 +257,14 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "dlg.delete_body") => "Permanently delete this file?",
         (Lang::De, "dlg.delete") => "Löschen",
         (Lang::En, "dlg.delete") => "Delete",
+        (Lang::De, "dlg.reload_title") => "Datei geändert",
+        (Lang::En, "dlg.reload_title") => "File changed",
+        (Lang::De, "dlg.reload_body") => "Diese Datei wurde außerhalb von Markdown Rocket geändert. Neu laden?",
+        (Lang::En, "dlg.reload_body") => "This file was changed outside Markdown Rocket. Reload it?",
+        (Lang::De, "dlg.reload_yes") => "Ja, neu laden",
+        (Lang::En, "dlg.reload_yes") => "Yes, reload",
+        (Lang::De, "dlg.reload_no") => "Nein, behalten",
+        (Lang::En, "dlg.reload_no") => "No, keep",
 
         _ => "???",
     }
@@ -289,6 +297,7 @@ mod tests {
         "dlg.link_title", "dlg.link_text", "dlg.link_url",
         "dlg.path_title", "dlg.path_file", "dlg.path_drop", "dlg.path_value",
         "dlg.delete_title", "dlg.delete_body", "dlg.delete",
+        "dlg.reload_title", "dlg.reload_body", "dlg.reload_yes", "dlg.reload_no",
     ];
 
     #[test]

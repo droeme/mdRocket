@@ -99,26 +99,8 @@ pub fn App() -> Element {
     });
 
     use_hook(|| {
-        spawn(async move {
-            let mut last = workspace()
-                .root
-                .as_ref()
-                .map(|r| fs::tree::dir_fingerprint(r))
-                .unwrap_or_default();
-            loop {
-                let mut eval = document::eval("setTimeout(() => dioxus.send(true), 1800);");
-                let _ = eval.recv::<bool>().await;
-                let Some(root) = workspace().root.clone() else {
-                    last.clear();
-                    continue;
-                };
-                let fp = fs::tree::dir_fingerprint(&root);
-                if fp != last {
-                    last = fp;
-                    reload_project_tree(tree, &root);
-                }
-            }
-        });
+        crate::watch::set_root(workspace.read().root.clone());
+        publish_open_stamps(&tabs());
     });
 
     use_effect(move || {
@@ -227,18 +209,17 @@ pub fn App() -> Element {
     };
 
     let mut apply_saved = move |id: TabId, path: PathBuf, written: String| {
+        let stamp = fs::io::file_stamp(&path);
         tabs.with_mut(|t| {
             if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
                 d.path = Some(path.clone());
                 d.saved_content.clone_from(&written);
+                d.set_disk_stamp(stamp);
             }
         });
         persist();
-        if let Some(root) = workspace().root.clone() {
-            if path_in_root(&path, Some(&root)) {
-                reload_project_tree(tree, &root);
-            }
-        }
+        crate::watch::ignore_path(path.clone(), 2500);
+        publish_open_stamps(&tabs());
     };
 
     let mut finish_pending_after_save = move || {
@@ -320,13 +301,62 @@ pub fn App() -> Element {
     };
 
     let mut open_path = move |path: PathBuf| {
+        let path = fs::io::normalize_path(&path);
+        if let Some(id) = tabs().id_for_path(&path) {
+            if active_id() != Some(id) {
+                flush_editor_to_tab();
+                tabs.write().activate(id);
+                load_tab_into_editor(id);
+            }
+            return;
+        }
         flush_editor_to_tab();
         if let Ok(text) = fs::io::read_text(&path) {
             let id = tabs.write().open_path(&path, text);
             load_tab_into_editor(id);
             persist();
+            publish_open_stamps(&tabs());
         }
     };
+
+    use_hook(|| {
+        spawn(async move {
+            loop {
+                let mut eval = document::eval("setTimeout(() => dioxus.send(true), 400);");
+                let _ = eval.recv::<bool>().await;
+                let events = crate::watch::take_events();
+                if events.is_empty() {
+                    continue;
+                }
+                for ev in events {
+                    match ev {
+                        crate::watch::WatchEvent::Focus => {
+                            dioxus::desktop::window().set_focus();
+                        }
+                        crate::watch::WatchEvent::IncomingFiles(paths) => {
+                            dioxus::desktop::window().set_focus();
+                            for p in paths {
+                                open_path(p);
+                            }
+                        }
+                        crate::watch::WatchEvent::FolderChanged => {
+                            if let Some(root) = workspace().root.clone() {
+                                reload_project_tree(tree, &root);
+                            }
+                        }
+                        crate::watch::WatchEvent::DiskChanged(path) => {
+                            if dialog().is_some() {
+                                continue;
+                            }
+                            if let Some(id) = tabs().id_for_path(&path) {
+                                dialog.set(Some(Dialog::ExternalChange { id, path }));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    });
 
     let mut dispatch = move |cmd: Command| {
         match cmd {
@@ -358,7 +388,8 @@ pub fn App() -> Element {
                     });
                     let nodes = wait_channel(rx).await;
                     tree.set(nodes);
-                    workspace.write().root = Some(folder);
+                    workspace.write().root = Some(folder.clone());
+                    crate::watch::set_root(Some(folder));
                     tree_loading.set(false);
                     persist();
                 });
@@ -1115,7 +1146,7 @@ pub fn App() -> Element {
                     let ids: Vec<_> = tabs()
                         .docs
                         .iter()
-                        .filter(|d| d.path.as_deref() == Some(path.as_path()))
+                        .filter(|d| d.path.as_deref().is_some_and(|p| fs::io::paths_eq(p, &path)))
                         .map(|d| d.id)
                         .collect();
                     for id in ids {
@@ -1131,6 +1162,63 @@ pub fn App() -> Element {
                         reload_project_tree(tree, &root);
                     }
                     persist();
+                },
+                on_reload_external: move |id: TabId| {
+                    dialog.set(None);
+                    let path = tabs()
+                        .docs
+                        .iter()
+                        .find(|d| d.id == id)
+                        .and_then(|d| d.path.clone());
+                    let Some(path) = path else {
+                        return;
+                    };
+                    crate::watch::ignore_path(path.clone(), 2500);
+                    if let Ok(text) = fs::io::read_text(&path) {
+                        let stamp = fs::io::file_stamp(&path);
+                        tabs.with_mut(|t| {
+                            if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                                d.content.clone_from(&text);
+                                d.saved_content.clone_from(&text);
+                                d.set_disk_stamp(stamp);
+                            }
+                        });
+                        if active_id() == Some(id) {
+                            load_tab_into_editor(id);
+                        }
+                        publish_open_stamps(&tabs());
+                    }
+                },
+                on_keep_external: move |id: TabId| {
+                    dialog.set(None);
+                    let path = tabs()
+                        .docs
+                        .iter()
+                        .find(|d| d.id == id)
+                        .and_then(|d| d.path.clone());
+                    let Some(path) = path else {
+                        return;
+                    };
+                    crate::watch::ignore_path(path.clone(), 2500);
+                    let stamp = fs::io::file_stamp(&path);
+                    if let Ok(disk) = fs::io::read_text(&path) {
+                        tabs.with_mut(|t| {
+                            if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                                d.saved_content = disk;
+                                d.set_disk_stamp(stamp);
+                            }
+                        });
+                    } else {
+                        tabs.with_mut(|t| {
+                            if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                                if d.content == d.saved_content {
+                                    d.saved_content.push('\u{0}');
+                                }
+                                d.set_disk_stamp(stamp);
+                            }
+                        });
+                    }
+                    publish_open_stamps(&tabs());
                 },
             }
         }
@@ -1360,13 +1448,16 @@ fn push_history(history: &mut Signal<Vec<String>>, hist_idx: &mut Signal<isize>,
     history.set(h);
 }
 
-fn path_in_root(path: &Path, root: Option<&Path>) -> bool {
-    let Some(root) = root else {
-        return false;
-    };
-    let p = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let r = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    p.starts_with(r)
+fn publish_open_stamps(tabs: &TabSet) {
+    let files: Vec<_> = tabs
+        .docs
+        .iter()
+        .filter_map(|d| {
+            let p = d.path.clone()?;
+            Some((p, d.disk_mtime?, d.disk_len?))
+        })
+        .collect();
+    crate::watch::set_open_files(files);
 }
 
 fn reload_project_tree(mut tree: Signal<Vec<FsNode>>, root: &Path) {

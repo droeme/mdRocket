@@ -28,12 +28,21 @@ impl TabSet {
         id
     }
 
+    pub fn id_for_path(&self, path: &Path) -> Option<TabId> {
+        self.docs.iter().find(|d| {
+            d.path
+                .as_deref()
+                .is_some_and(|p| crate::fs::io::paths_eq(p, path))
+        }).map(|d| d.id)
+    }
+
     pub fn open_path(&mut self, path: &Path, content: String) -> TabId {
-        if let Some(existing) = self.docs.iter().find(|d| d.path.as_deref() == Some(path)) {
-            self.active = Some(existing.id);
-            return existing.id;
+        if let Some(id) = self.id_for_path(path) {
+            self.active = Some(id);
+            return id;
         }
-        let doc = Document::from_path(path.to_path_buf(), content);
+        let path = crate::fs::io::normalize_path(path);
+        let doc = Document::from_path(path, content);
         let id = doc.id;
         self.docs.push(doc);
         self.active = Some(id);
@@ -158,6 +167,17 @@ mod tests {
         assert_eq!(set.docs[0].id, c);
         assert_eq!(set.docs[1].id, a);
         assert_eq!(set.docs[2].id, b);
+    }
+
+    #[test]
+    fn open_path_does_not_duplicate() {
+        let mut set = TabSet::default();
+        let p = Path::new("notes/hello.md");
+        let a = set.open_path(p, "one".into());
+        let b = set.open_path(p, "two".into());
+        assert_eq!(a, b);
+        assert_eq!(set.docs.len(), 1);
+        assert_eq!(set.docs[0].content, "one");
     }
 
     #[test]

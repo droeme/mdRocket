@@ -286,6 +286,12 @@ button:disabled { opacity: 0.45; cursor: default; }
   border-right: 1px solid var(--border);
 }
 .toolbar .group:last-child { border-right: none; }
+.toolbar-spacer { flex: 1; min-width: 12px; }
+.toolbar .group.view-tools {
+  border-right: none;
+  margin-left: auto;
+  padding-right: 2px;
+}
 .toolbar button {
   width: 28px;
   height: 26px;
@@ -408,8 +414,8 @@ button:disabled { opacity: 0.45; cursor: default; }
   overflow: auto;
 }
 .split.wysiwyg-only .md-body {
-  width: min(920px, 100%);
-  max-width: 920px;
+  width: min(1180px, 100%);
+  max-width: 1180px;
   margin: 0;
   padding: 48px 40px 96px;
   text-align: left;

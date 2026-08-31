@@ -11,24 +11,6 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
     rsx! {
         div { class: "toolbar",
             div { class: "group",
-                ToolBtn {
-                    label: "⧉".to_string(),
-                    title: tip("view.split", "Ctrl+Shift+V"),
-                    active: view == ViewMode::Split,
-                    wide: false,
-                    onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Split))
-                }
-                ToolBtn {
-                    label: "▢".to_string(),
-                    title: tip("view.wysiwyg", "Ctrl+Shift+W"),
-                    active: view == ViewMode::Wysiwyg,
-                    wide: false,
-                    onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Wysiwyg))
-                }
-                ToolBtn { label: "🔍".to_string(), title: tip("cmd.find", "Ctrl+F"), active: false, wide: false,
-                    onclick: move |_| on_cmd.call(Command::FindInFile) }
-            }
-            div { class: "group",
                 ToolBtn { label: "B".to_string(), title: tip("fmt.bold", "Ctrl+B"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "**", suffix: "**" })) }
                 ToolBtn { label: "I".to_string(), title: tip("fmt.italic", "Ctrl+I"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "*", suffix: "*" })) }
                 ToolBtn { label: "U".to_string(), title: tip("fmt.underline", "Ctrl+U"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "<u>", suffix: "</u>" })) }
@@ -63,6 +45,25 @@ pub fn Toolbar(lang: Lang, view: ViewMode, on_cmd: EventHandler<Command>) -> Ele
                 ToolBtn { label: "fn".to_string(), title: tip("fmt.footnote", "Ctrl+Alt+F"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Footnote))) }
                 ToolBtn { label: "⏱".to_string(), title: tip("fmt.timestamp", "Ctrl+Shift+D"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Timestamp))) }
                 ToolBtn { label: "dl".to_string(), title: tip("fmt.deflist", ""), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::DefList))) }
+            }
+            div { class: "toolbar-spacer" }
+            div { class: "group view-tools",
+                ToolBtn {
+                    label: "⧉".to_string(),
+                    title: tip("view.split", "Ctrl+Shift+V"),
+                    active: view == ViewMode::Split,
+                    wide: false,
+                    onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Split))
+                }
+                ToolBtn {
+                    label: "▢".to_string(),
+                    title: tip("view.wysiwyg", "Ctrl+Shift+W"),
+                    active: view == ViewMode::Wysiwyg,
+                    wide: false,
+                    onclick: move |_| on_cmd.call(Command::SetViewMode(ViewMode::Wysiwyg))
+                }
+                ToolBtn { label: "🔍".to_string(), title: tip("cmd.find", "Ctrl+F"), active: false, wide: false,
+                    onclick: move |_| on_cmd.call(Command::FindInFile) }
             }
         }
     }

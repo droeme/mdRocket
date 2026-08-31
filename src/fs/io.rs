@@ -2,6 +2,34 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub fn paths_eq(a: &Path, b: &Path) -> bool {
+    let na = normalize_path(a);
+    let nb = normalize_path(b);
+    #[cfg(windows)]
+    {
+        na.as_os_str().eq_ignore_ascii_case(nb.as_os_str())
+    }
+    #[cfg(not(windows))]
+    {
+        na == nb
+    }
+}
+
+pub fn normalize_path(path: &Path) -> PathBuf {
+    dunce_like(path)
+}
+
+pub fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some((mtime, meta.len()))
+}
+
 pub fn read_text(path: &Path) -> io::Result<String> {
     let bytes = fs::read(path)?;
     let text = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -212,6 +240,15 @@ mod tests {
         let p = Path::new("no-such-folder-xyz/hello.md");
         let first = unique_copy_path(p);
         assert_eq!(first.file_name().unwrap().to_string_lossy(), "hello - Kopie.md");
+    }
+
+    #[test]
+    fn paths_eq_is_case_insensitive_on_windows() {
+        let a = Path::new(r"C:\Notes\A.md");
+        let b = Path::new(r"c:\notes\a.md");
+        #[cfg(windows)]
+        assert!(paths_eq(a, b));
+        let _ = (a, b);
     }
 }
 

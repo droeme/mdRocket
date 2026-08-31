@@ -17,6 +17,8 @@ pub struct Document {
     pub content: String,
     pub saved_content: String,
     pub untitled_index: u32,
+    pub disk_mtime: Option<u64>,
+    pub disk_len: Option<u64>,
 }
 
 impl Document {
@@ -28,17 +30,27 @@ impl Document {
             content: String::new(),
             saved_content: String::new(),
             untitled_index: index,
+            disk_mtime: None,
+            disk_len: None,
         }
     }
 
     pub fn from_path(path: PathBuf, content: String) -> Self {
+        let stamp = crate::fs::io::file_stamp(&path);
         Self {
             id: TabId::new(),
             path: Some(path),
             saved_content: content.clone(),
             content,
             untitled_index: 0,
+            disk_mtime: stamp.map(|s| s.0),
+            disk_len: stamp.map(|s| s.1),
         }
+    }
+
+    pub fn set_disk_stamp(&mut self, stamp: Option<(u64, u64)>) {
+        self.disk_mtime = stamp.map(|s| s.0);
+        self.disk_len = stamp.map(|s| s.1);
     }
 
     pub fn is_dirty(&self) -> bool {
