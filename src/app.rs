@@ -53,8 +53,6 @@ pub fn App() -> Element {
     let mut line_col_tick = use_signal(|| 0u32);
     let mut menu_open = use_signal(|| None::<&'static str>);
     let mut drag = use_signal(|| DragMode::None);
-    let mut history = use_signal(Vec::<String>::new);
-    let mut hist_idx = use_signal(|| -1isize);
     let mut applying_hist = use_signal(|| false);
     let mut saved_snap = use_signal(|| None::<ui::editor::SourceSnapshot>);
     let mut suppress_tab_sync = use_signal(|| false);
@@ -89,8 +87,6 @@ pub fn App() -> Element {
             editor_text.set(doc.content.clone());
         }
         let initial = editor_text();
-        history.set(vec![initial.clone()]);
-        hist_idx.set(0);
         if workspace.read().view_mode == ViewMode::Wysiwyg {
             let html = preview_html(&t, &initial, workspace.read().root.as_deref());
             wysiwyg_seed.set(html);
@@ -129,7 +125,13 @@ pub fn App() -> Element {
             applying_hist.set(false);
             return;
         }
-        push_history(&mut history, &mut hist_idx, &text);
+        if let Some(id) = bound {
+            tabs.with_mut(|t| {
+                if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                    d.push_history(&text);
+                }
+            });
+        }
     });
 
     use_effect(move || {
@@ -220,6 +222,7 @@ pub fn App() -> Element {
                 d.path = Some(path.clone());
                 d.saved_content.clone_from(&written);
                 d.set_disk_stamp(stamp);
+                d.orphaned = false;
             }
         });
         persist();
@@ -281,7 +284,12 @@ pub fn App() -> Element {
             let Some(path) = existing else {
                 return;
             };
-            if fs::io::write_text(&path, &content).is_err() {
+            if let Err(err) = fs::io::write_text(&path, &content) {
+                let _ = err;
+                dialog.set(Some(Dialog::Notice {
+                    title: t(config().language, "dlg.err_title").to_string(),
+                    body: t(config().language, "dlg.err_save").to_string(),
+                }));
                 return;
             }
             apply_saved(id, path, content);
@@ -296,6 +304,10 @@ pub fn App() -> Element {
                 return;
             };
             if fs::io::write_text(&path, &content).is_err() {
+                dialog.set(Some(Dialog::Notice {
+                    title: t(config().language, "dlg.err_title").to_string(),
+                    body: t(config().language, "dlg.err_save").to_string(),
+                }));
                 return;
             }
             apply_saved(id, path, content);
@@ -351,10 +363,20 @@ pub fn App() -> Element {
                         }
                         crate::watch::WatchEvent::DiskChanged(path) => {
                             if dialog().is_some() {
+                                crate::watch::requeue(crate::watch::WatchEvent::DiskChanged(path));
                                 continue;
                             }
                             if let Some(id) = tabs().id_for_path(&path) {
                                 dialog.set(Some(Dialog::ExternalChange { id, path }));
+                            }
+                        }
+                        crate::watch::WatchEvent::DiskGone(path) => {
+                            if dialog().is_some() {
+                                crate::watch::requeue(crate::watch::WatchEvent::DiskGone(path));
+                                continue;
+                            }
+                            if let Some(id) = tabs().id_for_path(&path) {
+                                dialog.set(Some(Dialog::FileGone { id, path }));
                             }
                         }
                     }
@@ -400,88 +422,138 @@ pub fn App() -> Element {
                 });
             }
             Command::Save => {
-                do_save(false, false);
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                    }
+                    do_save(false, false);
+                });
             }
             Command::SaveAs => {
-                do_save(true, false);
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                    }
+                    do_save(true, false);
+                });
             }
             Command::CloseTab { id, force } => {
-                flush_editor_to_tab();
-                let id = if id.0.is_nil() {
-                    match tabs().active {
-                        Some(a) => a,
-                        None => return,
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                    } else {
+                        flush_editor_to_tab();
                     }
-                } else {
-                    id
-                };
-                let dirty = tabs().docs.iter().any(|d| d.id == id && d.is_dirty());
-                if dirty && !force {
-                    pending.set(Some(PendingKind::Close(id)));
-                    dialog.set(Some(Dialog::Unsaved {
-                        message: t(config().language, "dlg.save_body").to_string(),
-                    }));
-                    return;
-                }
-                tabs.write().close(id);
-                if let Some(doc) = tabs().active_doc() {
-                    load_tab_into_editor(doc.id);
-                } else {
-                    editor_text.set(String::new());
-                    active_id.set(None);
-                    applying_hist.set(true);
-                    history.set(vec![String::new()]);
-                    hist_idx.set(0);
-                }
-                persist();
+                    let id = if id.0.is_nil() {
+                        match tabs().active {
+                            Some(a) => a,
+                            None => return,
+                        }
+                    } else {
+                        id
+                    };
+                    let dirty = tabs().docs.iter().any(|d| d.id == id && d.is_dirty());
+                    if dirty && !force {
+                        pending.set(Some(PendingKind::Close(id)));
+                        dialog.set(Some(Dialog::Unsaved {
+                            message: t(config().language, "dlg.save_body").to_string(),
+                        }));
+                        return;
+                    }
+                    tabs.write().close(id);
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                        applying_hist.set(true);
+                    }
+                    persist();
+                    publish_open_stamps(&tabs());
+                });
             }
             Command::CloseAll { force } => {
-                flush_editor_to_tab();
-                if close_many_now(tabs().ids_to_close_all(), force, tabs, pending, dialog, config().language) {
-                    if let Some(doc) = tabs().active_doc() {
-                        load_tab_into_editor(doc.id);
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
                     } else {
-                        editor_text.set(String::new());
-                        active_id.set(None);
+                        flush_editor_to_tab();
                     }
-                    persist();
-                }
+                    if close_many_now(tabs().ids_to_close_all(), force, tabs, pending, dialog, config().language) {
+                        if let Some(doc) = tabs().active_doc() {
+                            load_tab_into_editor(doc.id);
+                        } else {
+                            editor_text.set(String::new());
+                            active_id.set(None);
+                        }
+                        persist();
+                        publish_open_stamps(&tabs());
+                    }
+                });
             }
             Command::CloseOthers { id, force } => {
-                flush_editor_to_tab();
-                if close_many_now(tabs().ids_to_close_others(id), force, tabs, pending, dialog, config().language) {
-                    if let Some(doc) = tabs().active_doc() {
-                        load_tab_into_editor(doc.id);
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
                     } else {
-                        editor_text.set(String::new());
-                        active_id.set(None);
+                        flush_editor_to_tab();
                     }
-                    persist();
-                }
+                    if close_many_now(tabs().ids_to_close_others(id), force, tabs, pending, dialog, config().language) {
+                        if let Some(doc) = tabs().active_doc() {
+                            load_tab_into_editor(doc.id);
+                        } else {
+                            editor_text.set(String::new());
+                            active_id.set(None);
+                        }
+                        persist();
+                        publish_open_stamps(&tabs());
+                    }
+                });
             }
             Command::CloseLeft { id, force } => {
-                flush_editor_to_tab();
-                if close_many_now(tabs().ids_to_close_left(id), force, tabs, pending, dialog, config().language) {
-                    if let Some(doc) = tabs().active_doc() {
-                        load_tab_into_editor(doc.id);
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
                     } else {
-                        editor_text.set(String::new());
-                        active_id.set(None);
+                        flush_editor_to_tab();
                     }
-                    persist();
-                }
+                    if close_many_now(tabs().ids_to_close_left(id), force, tabs, pending, dialog, config().language) {
+                        if let Some(doc) = tabs().active_doc() {
+                            load_tab_into_editor(doc.id);
+                        } else {
+                            editor_text.set(String::new());
+                            active_id.set(None);
+                        }
+                        persist();
+                        publish_open_stamps(&tabs());
+                    }
+                });
             }
             Command::CloseRight { id, force } => {
-                flush_editor_to_tab();
-                if close_many_now(tabs().ids_to_close_right(id), force, tabs, pending, dialog, config().language) {
-                    if let Some(doc) = tabs().active_doc() {
-                        load_tab_into_editor(doc.id);
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
                     } else {
-                        editor_text.set(String::new());
-                        active_id.set(None);
+                        flush_editor_to_tab();
                     }
-                    persist();
-                }
+                    if close_many_now(tabs().ids_to_close_right(id), force, tabs, pending, dialog, config().language) {
+                        if let Some(doc) = tabs().active_doc() {
+                            load_tab_into_editor(doc.id);
+                        } else {
+                            editor_text.set(String::new());
+                            active_id.set(None);
+                        }
+                        persist();
+                        publish_open_stamps(&tabs());
+                    }
+                });
             }
             Command::ActivateTab(id) => {
                 let prev = active_id();
@@ -497,7 +569,6 @@ pub fn App() -> Element {
             }
             Command::ReorderTab { from, to } => {
                 tabs.write().reorder(from, to);
-                persist();
             }
             Command::RefreshFolder => {
                 if let Some(root) = workspace().root.clone() {
@@ -538,66 +609,65 @@ pub fn App() -> Element {
                 });
             }
             Command::Duplicate => {
-                apply_source_transform(&mut editor_text, &mut tabs, &mut history, &mut hist_idx, &mut cursor, workspace().view_mode, |t, a, b| {
+                apply_source_transform(&mut editor_text, &mut tabs, &mut cursor, workspace().view_mode, |t, a, b| {
                     crate::markdown::wrap::duplicate_range(t, a, b)
                 });
             }
             Command::MoveLine { dir } => {
-                apply_source_transform(&mut editor_text, &mut tabs, &mut history, &mut hist_idx, &mut cursor, workspace().view_mode, move |t, a, b| {
+                apply_source_transform(&mut editor_text, &mut tabs, &mut cursor, workspace().view_mode, move |t, a, b| {
                     crate::markdown::wrap::move_line(t, a, b, dir)
                 });
             }
             Command::Undo => {
-                let idx = hist_idx();
-                if idx > 0 {
-                    applying_hist.set(true);
-                    let next = idx - 1;
-                    hist_idx.set(next);
-                    if let Some(text) = history().get(next as usize).cloned() {
-                        editor_text.set(text.clone());
-                        tabs.with_mut(|t| {
-                            if let Some(d) = t.active_doc_mut() {
-                                d.content.clone_from(&text);
-                            }
-                        });
-                        spawn(async move {
-                            let snap = ui::editor::read_source_snapshot().await;
-                            let utf16_len = byte_to_utf16(&text, text.len());
-                            let from = snap.from.min(utf16_len);
-                            let to = snap.to.min(utf16_len);
-                            ui::editor::set_source_text_preserving_view(
-                                &text, from, to, snap.scroll_top, snap.scroll_left,
-                            )
-                            .await;
-                        });
+                let text = tabs.with_mut(|t| {
+                    let d = t.active_doc_mut()?;
+                    if d.hist_idx <= 0 {
+                        return None;
                     }
+                    d.hist_idx -= 1;
+                    let text = d.history.get(d.hist_idx as usize)?.clone();
+                    d.content.clone_from(&text);
+                    Some(text)
+                });
+                if let Some(text) = text {
+                    applying_hist.set(true);
+                    editor_text.set(text.clone());
+                    spawn(async move {
+                        let snap = ui::editor::read_source_snapshot().await;
+                        let utf16_len = byte_to_utf16(&text, text.len());
+                        let from = snap.from.min(utf16_len);
+                        let to = snap.to.min(utf16_len);
+                        ui::editor::set_source_text_preserving_view(
+                            &text, from, to, snap.scroll_top, snap.scroll_left,
+                        )
+                        .await;
+                    });
                 }
             }
             Command::Redo => {
-                let h = history();
-                let idx = hist_idx();
-                if (idx + 1) < h.len() as isize {
-                    applying_hist.set(true);
-                    let next = idx + 1;
-                    hist_idx.set(next);
-                    if let Some(text) = h.get(next as usize).cloned() {
-                        editor_text.set(text.clone());
-                        tabs.with_mut(|t| {
-                            if let Some(d) = t.active_doc_mut() {
-                                d.content.clone_from(&text);
-                            }
-                        });
-                        spawn(async move {
-                            let snap = ui::editor::read_source_snapshot().await;
-                            let utf16_len = byte_to_utf16(&text, text.len());
-                            let from = snap.from.min(utf16_len);
-                            let to = snap.to.min(utf16_len);
-                            ui::editor::set_source_text_preserving_view(
-                                &text, from, to, snap.scroll_top, snap.scroll_left,
-                            )
-                            .await;
-                        });
+                let text = tabs.with_mut(|t| {
+                    let d = t.active_doc_mut()?;
+                    if (d.hist_idx + 1) >= d.history.len() as isize {
+                        return None;
                     }
+                    d.hist_idx += 1;
+                    let text = d.history.get(d.hist_idx as usize)?.clone();
+                    d.content.clone_from(&text);
+                    Some(text)
+                });
+                if let Some(text) = text {
+                    applying_hist.set(true);
+                    editor_text.set(text.clone());
+                    spawn(async move {
+                        let snap = ui::editor::read_source_snapshot().await;
+                        let utf16_len = byte_to_utf16(&text, text.len());
+                        let from = snap.from.min(utf16_len);
+                        let to = snap.to.min(utf16_len);
+                        ui::editor::set_source_text_preserving_view(
+                            &text, from, to, snap.scroll_top, snap.scroll_left,
+                        )
+                        .await;
+                    });
                 }
             }
             Command::Format(action) => {
@@ -654,11 +724,11 @@ pub fn App() -> Element {
                         snap.scroll_left,
                     )
                     .await;
-                    push_history(&mut history, &mut hist_idx, &result.text);
                     editor_text.set(result.text.clone());
                     tabs.with_mut(|t| {
                         if let Some(d) = t.active_doc_mut() {
                             d.content.clone_from(&result.text);
+                            d.push_history(&result.text);
                         }
                     });
                     let (l, c) = wrap::line_col_at(&result.text, result.selection_start);
@@ -685,28 +755,19 @@ pub fn App() -> Element {
                 if workspace().view_mode == mode {
                     return;
                 }
-                if workspace().view_mode == ViewMode::Wysiwyg && mode != ViewMode::Wysiwyg {
-                    let mut editor_text = editor_text;
-                    let mut tabs = tabs;
-                    spawn(async move {
-                        if let Some(html) = ui::editor::wysiwyg_html().await {
-                            let md = html_to_markdown(&html);
-                            editor_text.set(md.clone());
-                            tabs.with_mut(|t| {
-                                if let Some(d) = t.active_doc_mut() {
-                                    d.content = md;
-                                }
-                            });
-                        }
-                    });
-                }
-                if mode == ViewMode::Wysiwyg {
-                    let html = preview_html(&tabs(), &editor_text(), workspace().root.as_deref());
-                    wysiwyg_seed.set(html);
-                    wysiwyg_gen.set(wysiwyg_gen() + 1);
-                }
-                workspace.write().view_mode = mode;
-                persist();
+                let prev = workspace().view_mode;
+                spawn(async move {
+                    if prev == ViewMode::Wysiwyg && mode != ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                    }
+                    if mode == ViewMode::Wysiwyg {
+                        let html = preview_html(&tabs(), &editor_text(), workspace().root.as_deref());
+                        wysiwyg_seed.set(html);
+                        wysiwyg_gen.set(wysiwyg_gen() + 1);
+                    }
+                    workspace.write().view_mode = mode;
+                    persist();
+                });
             }
             Command::FindInFile => {
                 if find_open() {
@@ -750,16 +811,23 @@ pub fn App() -> Element {
             Command::ShowShortcuts => dialog.set(Some(Dialog::Shortcuts)),
             Command::ShowInfo => dialog.set(Some(Dialog::Info)),
             Command::Quit => {
-                flush_editor_to_tab();
-                if tabs().docs.iter().any(|d| d.is_dirty()) {
-                    pending.set(Some(PendingKind::Quit));
-                    dialog.set(Some(Dialog::Unsaved {
-                        message: t(config().language, "dlg.save_body").to_string(),
-                    }));
-                } else {
-                    persist();
-                    std::process::exit(0);
-                }
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                    } else {
+                        flush_editor_to_tab();
+                    }
+                    if tabs().docs.iter().any(|d| d.is_dirty()) {
+                        pending.set(Some(PendingKind::Quit));
+                        dialog.set(Some(Dialog::Unsaved {
+                            message: t(config().language, "dlg.save_body").to_string(),
+                        }));
+                    } else {
+                        persist();
+                        std::process::exit(0);
+                    }
+                });
             }
         }
         line_col_tick.set(line_col_tick() + 1);
@@ -815,8 +883,6 @@ pub fn App() -> Element {
                         other,
                         &mut editor_text,
                         &mut tabs,
-                        &mut history,
-                        &mut hist_idx,
                         &mut saved_snap,
                         &mut cursor,
                         workspace(),
@@ -952,7 +1018,12 @@ pub fn App() -> Element {
                                 let mut text = editor_text();
                                 if let Some(pos) = text.find(&q) {
                                     text.replace_range(pos..pos + q.len(), &rep);
-                                    push_history(&mut history, &mut hist_idx, &text);
+                                    tabs.with_mut(|t| {
+                                        if let Some(d) = t.active_doc_mut() {
+                                            d.content.clone_from(&text);
+                                            d.push_history(&text);
+                                        }
+                                    });
                                     editor_text.set(text);
                                 }
                             },
@@ -980,8 +1051,6 @@ pub fn App() -> Element {
                                             other,
                                             &mut editor_text,
                                             &mut tabs,
-                                            &mut history,
-                                            &mut hist_idx,
                                             &mut saved_snap,
                                             &mut cursor,
                                             workspace(),
@@ -1035,8 +1104,6 @@ pub fn App() -> Element {
                                             other,
                                             &mut editor_text,
                                             &mut tabs,
-                                            &mut history,
-                                            &mut hist_idx,
                                             &mut saved_snap,
                                             &mut cursor,
                                             workspace(),
@@ -1120,8 +1187,6 @@ pub fn App() -> Element {
                         src,
                         &mut editor_text,
                         &mut tabs,
-                        &mut history,
-                        &mut hist_idx,
                         &mut saved_snap,
                         &mut cursor,
                         workspace(),
@@ -1134,8 +1199,6 @@ pub fn App() -> Element {
                         url,
                         &mut editor_text,
                         &mut tabs,
-                        &mut history,
-                        &mut hist_idx,
                         &mut saved_snap,
                         &mut cursor,
                         workspace().view_mode,
@@ -1147,8 +1210,6 @@ pub fn App() -> Element {
                         vec![PathBuf::from(raw)],
                         &mut editor_text,
                         &mut tabs,
-                        &mut history,
-                        &mut hist_idx,
                         &mut saved_snap,
                         &mut cursor,
                         workspace(),
@@ -1156,7 +1217,13 @@ pub fn App() -> Element {
                 },
                 on_delete_file: move |path: PathBuf| {
                     dialog.set(None);
-                    let _ = std::fs::remove_file(&path);
+                    if std::fs::remove_file(&path).is_err() {
+                        dialog.set(Some(Dialog::Notice {
+                            title: t(config().language, "dlg.err_title").to_string(),
+                            body: t(config().language, "dlg.err_delete").to_string(),
+                        }));
+                        return;
+                    }
                     let ids: Vec<_> = tabs()
                         .docs
                         .iter()
@@ -1234,6 +1301,29 @@ pub fn App() -> Element {
                     }
                     publish_open_stamps(&tabs());
                 },
+                on_keep_gone: move |id: TabId| {
+                    dialog.set(None);
+                    tabs.with_mut(|t| {
+                        if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                            d.orphaned = true;
+                            d.disk_mtime = None;
+                            d.disk_len = None;
+                        }
+                    });
+                    publish_open_stamps(&tabs());
+                },
+                on_close_gone: move |id: TabId| {
+                    dialog.set(None);
+                    tabs.write().close(id);
+                    if let Some(doc) = tabs().active_doc() {
+                        load_tab_into_editor(doc.id);
+                    } else {
+                        editor_text.set(String::new());
+                        active_id.set(None);
+                    }
+                    persist();
+                    publish_open_stamps(&tabs());
+                },
             }
         }
     }
@@ -1287,16 +1377,12 @@ async fn commit_view_to_tab(
 fn apply_source_transform(
     editor_text: &mut Signal<String>,
     tabs: &mut Signal<TabSet>,
-    history: &mut Signal<Vec<String>>,
-    hist_idx: &mut Signal<isize>,
     cursor: &mut Signal<(usize, usize)>,
     view: ViewMode,
     f: impl Fn(&str, usize, usize) -> crate::markdown::wrap::WrapResult + Copy + 'static,
 ) {
     let mut editor_text = *editor_text;
     let mut tabs = *tabs;
-    let mut history = *history;
-    let mut hist_idx = *hist_idx;
     let mut cursor = *cursor;
     spawn(async move {
         let snap = ui::editor::read_source_snapshot().await;
@@ -1310,13 +1396,9 @@ fn apply_source_transform(
             snap.scroll_left,
             &mut editor_text,
             &mut tabs,
-            &mut history,
-            &mut hist_idx,
             &mut cursor,
         );
-        if view == ViewMode::Wysiwyg {
-            // source snapshot may be empty; editor_text was updated
-        }
+        let _ = view;
     });
 }
 
@@ -1356,8 +1438,6 @@ fn apply_path_insert(
     paths: Vec<PathBuf>,
     editor_text: &mut Signal<String>,
     tabs: &mut Signal<TabSet>,
-    history: &mut Signal<Vec<String>>,
-    hist_idx: &mut Signal<isize>,
     saved_snap: &mut Signal<Option<ui::editor::SourceSnapshot>>,
     cursor: &mut Signal<(usize, usize)>,
     workspace: Workspace,
@@ -1375,11 +1455,10 @@ fn apply_path_insert(
         spawn(async move {
             ui::editor::wysiwyg_exec("insertText", &html).await;
         });
+        return;
     }
     let mut editor_text = *editor_text;
     let mut tabs = *tabs;
-    let mut history = *history;
-    let mut hist_idx = *hist_idx;
     let mut cursor = *cursor;
     let mut saved_snap = *saved_snap;
     spawn(async move {
@@ -1397,8 +1476,6 @@ fn apply_path_insert(
             snap.scroll_left,
             &mut editor_text,
             &mut tabs,
-            &mut history,
-            &mut hist_idx,
             &mut cursor,
         );
     });
@@ -1442,24 +1519,16 @@ fn preview_html(tabs: &TabSet, text: &str, workspace_root: Option<&Path>) -> Str
     render::markdown_to_html(text, base)
 }
 
-fn push_history(history: &mut Signal<Vec<String>>, hist_idx: &mut Signal<isize>, text: &str) {
-    let mut h = history();
-    let idx = hist_idx();
-    if idx >= 0 {
-        let keep = (idx as usize) + 1;
-        if keep < h.len() {
-            h.truncate(keep);
-        }
+async fn flush_wysiwyg_to_tabs(mut editor_text: Signal<String>, mut tabs: Signal<TabSet>) {
+    if let Some(html) = ui::editor::wysiwyg_html().await {
+        let md = html_to_markdown(&html);
+        editor_text.set(md.clone());
+        tabs.with_mut(|t| {
+            if let Some(d) = t.active_doc_mut() {
+                d.content = md;
+            }
+        });
     }
-    if h.last().map(|s| s.as_str()) == Some(text) {
-        return;
-    }
-    h.push(text.to_string());
-    if h.len() > 80 {
-        h.remove(0);
-    }
-    hist_idx.set((h.len() as isize) - 1);
-    history.set(h);
 }
 
 fn raise_window() {
@@ -1542,15 +1611,13 @@ fn apply_text_result(
     scroll_left: f64,
     editor_text: &mut Signal<String>,
     tabs: &mut Signal<TabSet>,
-    history: &mut Signal<Vec<String>>,
-    hist_idx: &mut Signal<isize>,
     cursor: &mut Signal<(usize, usize)>,
 ) {
-    push_history(history, hist_idx, &result.text);
     editor_text.set(result.text.clone());
     tabs.with_mut(|t| {
         if let Some(d) = t.active_doc_mut() {
             d.content.clone_from(&result.text);
+            d.push_history(&result.text);
         }
     });
     let a = byte_to_utf16(&result.text, result.selection_start);
@@ -1568,8 +1635,6 @@ fn apply_image_insert(
     src: String,
     editor_text: &mut Signal<String>,
     tabs: &mut Signal<TabSet>,
-    history: &mut Signal<Vec<String>>,
-    hist_idx: &mut Signal<isize>,
     saved_snap: &mut Signal<Option<ui::editor::SourceSnapshot>>,
     cursor: &mut Signal<(usize, usize)>,
     workspace: Workspace,
@@ -1590,6 +1655,7 @@ fn apply_image_insert(
         spawn(async move {
             ui::editor::wysiwyg_exec("insertHTML", &html).await;
         });
+        return;
     }
     let snap = saved_snap.take().unwrap_or_else(|| ui::editor::SourceSnapshot {
         text: editor_text(),
@@ -1599,7 +1665,7 @@ fn apply_image_insert(
     let from = utf16_to_byte(&text, snap.from);
     let to = utf16_to_byte(&text, snap.to);
     let result = wrap::insert_snippet(&text, from, to, &snip, 0, snip.len());
-    apply_text_result(result, snap.scroll_top, snap.scroll_left, editor_text, tabs, history, hist_idx, cursor);
+    apply_text_result(result, snap.scroll_top, snap.scroll_left, editor_text, tabs, cursor);
 }
 
 fn apply_link_insert(
@@ -1607,8 +1673,6 @@ fn apply_link_insert(
     url: String,
     editor_text: &mut Signal<String>,
     tabs: &mut Signal<TabSet>,
-    history: &mut Signal<Vec<String>>,
-    hist_idx: &mut Signal<isize>,
     saved_snap: &mut Signal<Option<ui::editor::SourceSnapshot>>,
     cursor: &mut Signal<(usize, usize)>,
     view: ViewMode,
@@ -1621,6 +1685,7 @@ fn apply_link_insert(
         spawn(async move {
             ui::editor::wysiwyg_exec("insertHTML", &html).await;
         });
+        return;
     }
     let snap = saved_snap.take().unwrap_or_else(|| ui::editor::SourceSnapshot {
         text: editor_text(),
@@ -1630,70 +1695,7 @@ fn apply_link_insert(
     let from = utf16_to_byte(&text, snap.from);
     let to = utf16_to_byte(&text, snap.to);
     let result = wrap::insert_snippet(&text, from, to, &snip, 0, snip.len());
-    apply_text_result(result, snap.scroll_top, snap.scroll_left, editor_text, tabs, history, hist_idx, cursor);
-}
-
-#[allow(dead_code)]
-fn apply_image_paths(
-    paths: Vec<PathBuf>,
-    editor_text: &mut Signal<String>,
-    tabs: &mut Signal<TabSet>,
-    history: &mut Signal<Vec<String>>,
-    hist_idx: &mut Signal<isize>,
-    saved_snap: &mut Signal<Option<ui::editor::SourceSnapshot>>,
-    cursor: &mut Signal<(usize, usize)>,
-    workspace: Workspace,
-) {
-    if paths.is_empty() {
-        return;
-    }
-    let view = workspace.view_mode;
-    let mut snippets = Vec::new();
-    let mut htmls = Vec::new();
-    for p in &paths {
-        let alt = p
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "image".into());
-        let dest = image_dest_for(&p.to_string_lossy(), &workspace, &tabs());
-        snippets.push(format!("![{alt}]({})", fs::io::md_link_dest(&dest)));
-        let img_src = render::mdasset_url(&p.canonicalize().unwrap_or_else(|_| p.clone()));
-        let esc_alt = alt.replace('"', "&quot;");
-        htmls.push(format!("<img src=\"{img_src}\" alt=\"{esc_alt}\">"));
-    }
-    if view == ViewMode::Wysiwyg {
-        let html = htmls.join("");
-        spawn(async move {
-            ui::editor::wysiwyg_exec("insertHTML", &html).await;
-        });
-    }
-    let block = snippets.join("\n");
-    let mut editor_text = *editor_text;
-    let mut tabs = *tabs;
-    let mut history = *history;
-    let mut hist_idx = *hist_idx;
-    let mut cursor = *cursor;
-    let mut saved_snap = *saved_snap;
-    spawn(async move {
-        let snap = match saved_snap.take() {
-            Some(s) => s,
-            None => ui::editor::read_source_snapshot().await,
-        };
-        let text = if snap.text.is_empty() { editor_text() } else { snap.text.clone() };
-        let from = utf16_to_byte(&text, snap.from);
-        let to = utf16_to_byte(&text, snap.to);
-        let result = wrap::insert_snippet(&text, from, to, &block, 0, block.len());
-        apply_text_result(
-            result,
-            snap.scroll_top,
-            snap.scroll_left,
-            &mut editor_text,
-            &mut tabs,
-            &mut history,
-            &mut hist_idx,
-            &mut cursor,
-        );
-    });
+    apply_text_result(result, snap.scroll_top, snap.scroll_left, editor_text, tabs, cursor);
 }
 
 fn wysiwyg_cmd(action: &FormatAction) -> (String, String) {

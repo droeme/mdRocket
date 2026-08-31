@@ -13,6 +13,8 @@ pub enum Dialog {
     InsertPath,
     ConfirmDelete { path: std::path::PathBuf },
     ExternalChange { id: crate::state::document::TabId, path: std::path::PathBuf },
+    FileGone { id: crate::state::document::TabId, path: std::path::PathBuf },
+    Notice { title: String, body: String },
 }
 
 #[component]
@@ -30,20 +32,23 @@ pub fn DialogHost(
     on_delete_file: EventHandler<std::path::PathBuf>,
     on_reload_external: EventHandler<crate::state::document::TabId>,
     on_keep_external: EventHandler<crate::state::document::TabId>,
+    on_keep_gone: EventHandler<crate::state::document::TabId>,
+    on_close_gone: EventHandler<crate::state::document::TabId>,
 ) -> Element {
     let Some(dlg) = dialog else {
         return rsx! {};
     };
     let backdrop_keep = match &dlg {
-        Dialog::ExternalChange { id, .. } => Some(*id),
+        Dialog::ExternalChange { id, .. } => Some((*id, false)),
+        Dialog::FileGone { id, .. } => Some((*id, true)),
         _ => None,
     };
     rsx! {
         div { class: "modal-backdrop", onclick: move |_| {
-            if let Some(id) = backdrop_keep {
-                on_keep_external.call(id);
-            } else {
-                on_close.call(());
+            match backdrop_keep {
+                Some((id, true)) => on_keep_gone.call(id),
+                Some((id, false)) => on_keep_external.call(id),
+                None => on_close.call(()),
             }
         },
             match dlg {
@@ -91,6 +96,29 @@ pub fn DialogHost(
                         lang,
                         on_cancel: move |_| on_close.call(()),
                         on_insert: move |p| on_insert_path.call(p),
+                    }
+                },
+                Dialog::Notice { title, body } => rsx! {
+                    div { class: "modal", onclick: move |e| e.stop_propagation(),
+                        h2 { "{title}" }
+                        p { "{body}" }
+                        div { class: "modal-actions",
+                            button { class: "primary", onclick: move |_| on_close.call(()), "{t(lang, \"dlg.close\")}" }
+                        }
+                    }
+                },
+                Dialog::FileGone { id, path } => {
+                    let shown = path.display().to_string();
+                    rsx! {
+                        div { class: "modal", onclick: move |e| e.stop_propagation(),
+                            h2 { "{t(lang, \"dlg.gone_title\")}" }
+                            p { "{t(lang, \"dlg.gone_body\")}" }
+                            p { class: "delete-path", "{shown}" }
+                            div { class: "modal-actions",
+                                button { onclick: move |_| on_close_gone.call(id), "{t(lang, \"dlg.gone_close\")}" }
+                                button { class: "primary", onclick: move |_| on_keep_gone.call(id), "{t(lang, \"dlg.gone_keep\")}" }
+                            }
+                        }
                     }
                 },
                 Dialog::ExternalChange { id, path } => {

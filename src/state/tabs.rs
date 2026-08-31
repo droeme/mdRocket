@@ -71,9 +71,16 @@ impl TabSet {
     }
 
     pub fn close(&mut self, id: TabId) {
+        let idx = self.docs.iter().position(|d| d.id == id);
+        let was_active = self.active == Some(id);
         self.docs.retain(|d| d.id != id);
-        if self.active == Some(id) {
-            self.active = self.docs.last().map(|d| d.id);
+        if was_active {
+            self.active = idx.and_then(|i| {
+                self.docs
+                    .get(i)
+                    .or_else(|| i.checked_sub(1).and_then(|j| self.docs.get(j)))
+                    .map(|d| d.id)
+            });
         }
         if self.docs.is_empty() {
             self.active = None;
@@ -178,6 +185,21 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(set.docs.len(), 1);
         assert_eq!(set.docs[0].content, "one");
+    }
+
+    #[test]
+    fn close_activates_neighbor_not_last() {
+        let mut set = TabSet::default();
+        let a = set.new_untitled("Unbenannt");
+        let b = set.new_untitled("Unbenannt");
+        let c = set.new_untitled("Unbenannt");
+        set.activate(b);
+        set.close(b);
+        assert_eq!(set.active, Some(c));
+        set.activate(a);
+        set.close(a);
+        assert_eq!(set.active, Some(c));
+        let _ = (a, b, c);
     }
 
     #[test]

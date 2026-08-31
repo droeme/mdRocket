@@ -1,8 +1,17 @@
+const U_OPEN: &str = "\u{E000}U\u{E001}";
+const U_CLOSE: &str = "\u{E000}/U\u{E001}";
+
 pub fn html_to_markdown(html: &str) -> String {
-    match htmd::convert(html) {
+    let protected = html
+        .replace("<u>", U_OPEN)
+        .replace("</u>", U_CLOSE)
+        .replace("<U>", U_OPEN)
+        .replace("</U>", U_CLOSE);
+    let md = match htmd::convert(&protected) {
         Ok(md) => canonicalize(&md),
-        Err(_) => canonicalize(html),
-    }
+        Err(_) => canonicalize(&protected),
+    };
+    md.replace(U_OPEN, "<u>").replace(U_CLOSE, "</u>")
 }
 
 /// Force the same Markdown dialect the source editor uses.
@@ -225,5 +234,11 @@ mod tests {
     fn snake_case_untouched() {
         let md = canonicalize("use foo_bar here");
         assert_eq!(md, "use foo_bar here");
+    }
+
+    #[test]
+    fn underline_survives_roundtrip() {
+        let md = html_to_markdown("<p>a <u>under</u> b</p>");
+        assert!(md.contains("<u>under</u>"), "{md}");
     }
 }

@@ -26,7 +26,7 @@ pub fn file_stamp(path: &Path) -> Option<(u64, u64)> {
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
-        .as_secs();
+        .as_millis() as u64;
     Some((mtime, meta.len()))
 }
 

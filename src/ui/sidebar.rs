@@ -187,16 +187,12 @@ fn OutlineTree(nodes: Vec<OutlineNode>, on_jump: EventHandler<(usize, usize)>) -
                 let byte = node.byte;
                 let pad = 8 + (node.level as u32).saturating_sub(1) * 12;
                 let kids = node.children.clone();
-                let excerpt = node.excerpt.clone();
                 rsx! {
                     div {
                         class: "tree-row",
                         style: "padding-left: {pad}px",
                         onclick: move |_| on_jump.call((line, byte)),
                         span { class: "label", "{node.title}" }
-                    }
-                    if let Some(ex) = excerpt {
-                        div { class: "tree-excerpt", "{ex}" }
                     }
                     OutlineTree { nodes: kids, on_jump }
                 }

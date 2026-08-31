@@ -265,6 +265,20 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "dlg.reload_yes") => "Yes, reload",
         (Lang::De, "dlg.reload_no") => "Nein, behalten",
         (Lang::En, "dlg.reload_no") => "No, keep",
+        (Lang::De, "dlg.gone_title") => "Datei gelöscht",
+        (Lang::En, "dlg.gone_title") => "File deleted",
+        (Lang::De, "dlg.gone_body") => "Diese Datei existiert auf der Platte nicht mehr. Tab behalten?",
+        (Lang::En, "dlg.gone_body") => "This file no longer exists on disk. Keep the tab?",
+        (Lang::De, "dlg.gone_keep") => "Behalten",
+        (Lang::En, "dlg.gone_keep") => "Keep",
+        (Lang::De, "dlg.gone_close") => "Tab schließen",
+        (Lang::En, "dlg.gone_close") => "Close tab",
+        (Lang::De, "dlg.err_title") => "Fehler",
+        (Lang::En, "dlg.err_title") => "Error",
+        (Lang::De, "dlg.err_save") => "Die Datei konnte nicht gespeichert werden.",
+        (Lang::En, "dlg.err_save") => "The file could not be saved.",
+        (Lang::De, "dlg.err_delete") => "Die Datei konnte nicht gelöscht werden.",
+        (Lang::En, "dlg.err_delete") => "The file could not be deleted.",
 
         _ => "???",
     }
@@ -298,6 +312,8 @@ mod tests {
         "dlg.path_title", "dlg.path_file", "dlg.path_drop", "dlg.path_value",
         "dlg.delete_title", "dlg.delete_body", "dlg.delete",
         "dlg.reload_title", "dlg.reload_body", "dlg.reload_yes", "dlg.reload_no",
+        "dlg.gone_title", "dlg.gone_body", "dlg.gone_keep", "dlg.gone_close",
+        "dlg.err_title", "dlg.err_save", "dlg.err_delete",
     ];
 
     #[test]

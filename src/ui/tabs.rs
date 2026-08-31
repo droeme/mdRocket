@@ -16,15 +16,25 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
     let untitled = t(lang, "untitled");
     let mut menu = use_signal(|| None::<TabMenu>);
     let mut dragging = use_signal(|| None::<TabId>);
+    let mut drag_origin = use_signal(|| None::<(TabId, f64)>);
     let mut did_drag = use_signal(|| false);
     rsx! {
         div {
             class: if dragging().is_some() { "tabstrip dragging" } else { "tabstrip" },
+            onmousemove: move |e| {
+                if let Some((id, x0)) = drag_origin() {
+                    if dragging().is_none() && (e.client_coordinates().x - x0).abs() >= 8.0 {
+                        dragging.set(Some(id));
+                    }
+                }
+            },
             onmouseup: move |_| {
                 dragging.set(None);
+                drag_origin.set(None);
             },
             onmouseleave: move |_| {
                 dragging.set(None);
+                drag_origin.set(None);
             },
             for doc in tabs.docs.iter() {
                 {
@@ -43,9 +53,10 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                         div {
                             class: "{class}",
                             title: "{title}",
-                            onmousedown: move |_| {
+                            onmousedown: move |e| {
                                 menu.set(None);
-                                dragging.set(Some(id));
+                                drag_origin.set(Some((id, e.client_coordinates().x)));
+                                dragging.set(None);
                                 did_drag.set(false);
                             },
                             onmouseenter: move |_| {

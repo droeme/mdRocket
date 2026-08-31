@@ -19,6 +19,9 @@ pub struct Document {
     pub untitled_index: u32,
     pub disk_mtime: Option<u64>,
     pub disk_len: Option<u64>,
+    pub history: Vec<String>,
+    pub hist_idx: isize,
+    pub orphaned: bool,
 }
 
 impl Document {
@@ -32,6 +35,9 @@ impl Document {
             untitled_index: index,
             disk_mtime: None,
             disk_len: None,
+            history: vec![String::new()],
+            hist_idx: 0,
+            orphaned: false,
         }
     }
 
@@ -41,10 +47,13 @@ impl Document {
             id: TabId::new(),
             path: Some(path),
             saved_content: content.clone(),
+            history: vec![content.clone()],
+            hist_idx: 0,
             content,
             untitled_index: 0,
             disk_mtime: stamp.map(|s| s.0),
             disk_len: stamp.map(|s| s.1),
+            orphaned: false,
         }
     }
 
@@ -54,7 +63,24 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.content != self.saved_content
+        self.orphaned || self.content != self.saved_content
+    }
+
+    pub fn push_history(&mut self, text: &str) {
+        if self.hist_idx >= 0 {
+            let keep = (self.hist_idx as usize) + 1;
+            if keep < self.history.len() {
+                self.history.truncate(keep);
+            }
+        }
+        if self.history.last().map(|s| s.as_str()) == Some(text) {
+            return;
+        }
+        self.history.push(text.to_string());
+        if self.history.len() > 80 {
+            self.history.remove(0);
+        }
+        self.hist_idx = (self.history.len() as isize) - 1;
     }
 
     pub fn title(&self, untitled: &str) -> String {

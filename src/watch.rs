@@ -21,6 +21,7 @@ pub enum WatchEvent {
     Focus,
     FolderChanged,
     DiskChanged(PathBuf),
+    DiskGone(PathBuf),
 }
 
 struct Hub {
@@ -57,6 +58,10 @@ fn push_event(ev: WatchEvent) {
     if let Ok(mut q) = hub().events.lock() {
         q.push(ev);
     }
+}
+
+pub fn requeue(ev: WatchEvent) {
+    push_event(ev);
 }
 
 pub fn take_events() -> Vec<WatchEvent> {
@@ -131,11 +136,19 @@ fn write_port(port: u16) {
 }
 
 fn handle_ipc(stream: TcpStream) {
-    // Steal focus immediately, while the launching process still holds
-    // AllowSetForegroundWindow rights. Waiting for the UI poll is too late.
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut first = String::new();
+    if reader.read_line(&mut first).is_err() || first.trim() != IPC_MAGIC {
+        return;
+    }
+    if writeln!(writer, "OK").is_err() || writer.flush().is_err() {
+        return;
+    }
     bring_to_foreground();
     let mut paths = Vec::new();
-    let reader = BufReader::new(stream);
     for line in reader.lines().map_while(Result::ok) {
         let line = line.trim();
         if line.is_empty() || line == "FOCUS" {
@@ -153,19 +166,33 @@ fn handle_ipc(stream: TcpStream) {
     }
 }
 
+const IPC_MAGIC: &str = "MARKDOWN-ROCKET/1";
+
 fn send_to(port: u16, files: &[PathBuf]) -> bool {
-    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
+    let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) else {
         return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let Ok(mut writer) = stream.try_clone() else {
+        return false;
+    };
+    if writeln!(writer, "{IPC_MAGIC}").is_err() || writer.flush().is_err() {
+        return false;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut ack = String::new();
+    if reader.read_line(&mut ack).is_err() || ack.trim() != "OK" {
+        return false;
+    }
     if files.is_empty() {
-        let _ = writeln!(stream, "FOCUS");
+        let _ = writeln!(writer, "FOCUS");
     } else {
         for f in files {
-            let _ = writeln!(stream, "{}", f.display());
+            let _ = writeln!(writer, "{}", f.display());
         }
     }
-    stream.flush().is_ok()
+    writer.flush().is_ok()
 }
 
 fn start_watcher() {
@@ -206,10 +233,17 @@ fn tick(last_fp: &mut String) {
             continue;
         }
         let Some((nm, nl)) = file_stamp(&path) else {
+            if !path.exists() {
+                let already = hub().events.lock().ok().is_some_and(|q| {
+                    q.iter().any(|e| matches!(e, WatchEvent::DiskGone(p) if paths_eq(p, &path)))
+                });
+                if !already {
+                    push_event(WatchEvent::DiskGone(path));
+                }
+            }
             continue;
         };
         if nm != mtime || nl != len {
-            // Dedup queued DiskChanged for the same path.
             let already = hub().events.lock().ok().is_some_and(|q| {
                 q.iter().any(|e| matches!(e, WatchEvent::DiskChanged(p) if paths_eq(p, &path)))
             });
