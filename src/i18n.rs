@@ -49,6 +49,8 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "cmd.save") => "Save",
         (Lang::De, "cmd.save_as") => "Speichern unter…",
         (Lang::En, "cmd.save_as") => "Save as…",
+        (Lang::De, "cmd.reload_tab") => "Neu laden",
+        (Lang::En, "cmd.reload_tab") => "Reload",
         (Lang::De, "cmd.close_tab") => "Tab schließen",
         (Lang::En, "cmd.close_tab") => "Close tab",
         (Lang::De, "cmd.close_all") => "Alle Tabs schließen",
@@ -290,7 +292,7 @@ mod tests {
 
     const KEYS: &[&str] = &[
         "app.name", "menu.file", "menu.edit", "menu.insert", "menu.view", "menu.help",
-        "cmd.new", "cmd.open", "cmd.open_folder", "cmd.save", "cmd.save_as", "cmd.close_tab",
+        "cmd.new", "cmd.open", "cmd.open_folder", "cmd.save", "cmd.save_as", "cmd.reload_tab", "cmd.close_tab",
         "cmd.close_all", "cmd.close_others", "cmd.close_left", "cmd.close_right",
         "cmd.quit", "cmd.export_pdf", "cmd.export_html", "cmd.undo", "cmd.redo", "cmd.find",
         "cmd.replace", "cmd.find_workspace", "fmt.bold", "fmt.italic", "fmt.underline", "fmt.strike", "fmt.quote",

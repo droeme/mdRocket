@@ -288,21 +288,45 @@ pub async fn cm_goto_line(line_1: usize) {
         r#"
         const line = await dioxus.recv();
         const ta = document.getElementById('source-input');
-        if (!ta) return;
-        const lines = ta.value.split('\n');
-        let pos = 0;
-        for (let i = 0; i < Math.min(lines.length, Math.max(1, line) - 1); i++) {
-            pos += lines[i].length + 1;
+        if (ta) {
+            const lines = ta.value.split('\n');
+            let pos = 0;
+            for (let i = 0; i < Math.min(lines.length, Math.max(1, line) - 1); i++) {
+                pos += lines[i].length + 1;
+            }
+            try { ta.focus({ preventScroll: true }); } catch (e) { ta.focus(); }
+            ta.setSelectionRange(pos, pos);
+            const lh = parseFloat(getComputedStyle(ta).lineHeight) || 21;
+            ta.scrollTop = Math.max(0, (line - 3) * lh);
+            const g = document.getElementById('line-gutter');
+            if (g) g.scrollTop = ta.scrollTop;
         }
-        try { ta.focus({ preventScroll: true }); } catch (e) { ta.focus(); }
-        ta.setSelectionRange(pos, pos);
-        const lh = parseFloat(getComputedStyle(ta).lineHeight) || 21;
-        ta.scrollTop = Math.max(0, (line - 3) * lh);
-        const g = document.getElementById('line-gutter');
-        if (g) g.scrollTop = ta.scrollTop;
+        const heading = document.querySelector('[data-src-line="' + line + '"]');
+        if (heading) {
+            heading.scrollIntoView({ block: "center", inline: "nearest" });
+        }
         "#,
     );
     let _ = eval.send(line_1 as i64);
+}
+
+pub async fn scroll_search_mark(view: &str, index: usize) {
+    let eval = document::eval(
+        r#"
+        const req = await dioxus.recv();
+        const view = req.view || "";
+        const i = req.index || 0;
+        const root = view === "preview"
+            ? document.querySelector('.preview-pane .md-body')
+            : document.querySelector('.wysiwyg-pane .md-body') || document.querySelector('.preview-pane .md-body');
+        if (!root) return;
+        const marks = root.querySelectorAll('mark.search-hl');
+        if (!marks.length) return;
+        const el = marks[i % marks.length];
+        if (el) el.scrollIntoView({ block: "center", inline: "nearest" });
+        "#,
+    );
+    let _ = eval.send(serde_json::json!({ "view": view, "index": index }));
 }
 
 pub async fn wysiwyg_exec(cmd: &str, val: &str) {
@@ -366,6 +390,10 @@ pub async fn apply_html_highlights_in(query: &str, view: &str) {
         };
         if (view === "preview") wrap(preview);
         else if (view === "wysiwyg") wrap(wys);
+        else { wrap(preview); wrap(wys); }
+        const root = view === "preview" ? preview : (view === "wysiwyg" ? wys : (wys || preview));
+        const first = root && root.querySelector('mark.search-hl');
+        if (first) first.scrollIntoView({ block: "center", inline: "nearest" });
         "#,
     );
     let _ = eval.send(serde_json::json!({ "query": query, "view": view }));

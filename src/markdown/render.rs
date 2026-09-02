@@ -47,10 +47,14 @@ fn inject_src_lines(markdown: &str, html: String) -> String {
         line += 1;
     }
     let mut out = html;
-    for (line, level) in headings.into_iter().rev() {
+    let mut from = 0usize;
+    for (line, level) in headings {
         let tag = format!("<h{level}");
-        if let Some(idx) = out.find(&tag) {
-            out.insert_str(idx + tag.len(), &format!(" data-src-line=\"{line}\""));
+        if let Some(rel) = out.get(from..).and_then(|s| s.find(&tag)) {
+            let idx = from + rel + tag.len();
+            let attr = format!(" data-src-line=\"{line}\"");
+            out.insert_str(idx, &attr);
+            from = idx + attr.len();
         }
     }
     out
@@ -197,8 +201,14 @@ pub fn sanitize(html: &str) -> String {
     builder.clean(html).to_string()
 }
 
+/// Words in the source editor: whitespace-separated tokens (markdown as typed).
 pub fn word_count(text: &str) -> usize {
     text.split_whitespace().filter(|w| !w.is_empty()).count()
+}
+
+/// Characters in the source editor, including spaces and newlines.
+pub fn char_count(text: &str) -> usize {
+    text.chars().count()
 }
 
 #[cfg(test)]
@@ -210,6 +220,13 @@ mod tests {
         let html = markdown_to_html("~~x~~\n\n- [ ] task", None);
         assert!(html.contains("<del>") || html.contains("~"));
         assert!(html.contains("checkbox") || html.contains("type=\"checkbox\"") || html.contains("task"));
+    }
+
+    #[test]
+    fn source_counts_match_code_view() {
+        let t = "eins zwei  drei\n";
+        assert_eq!(word_count(t), 3);
+        assert_eq!(char_count(t), t.chars().count());
     }
 
     #[test]

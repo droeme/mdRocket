@@ -28,7 +28,6 @@ enum PendingKind {
 enum DragMode {
     None,
     Sidebar,
-    Split { left: f64, width: f64 },
 }
 
 #[component]
@@ -60,6 +59,7 @@ pub fn App() -> Element {
     let mut search_hl = use_signal(String::new);
     let mut selected_chars = use_signal(|| 0usize);
     let mut tree_loading = use_signal(|| false);
+    let mut wysiwyg_dirty = use_signal(|| false);
 
     use_hook(|| {
         let mut t = tabs.write();
@@ -205,6 +205,7 @@ pub fn App() -> Element {
         let html = preview_html(&tabs(), &content, workspace().root.as_deref());
         wysiwyg_seed.set(html);
         wysiwyg_gen.set(wysiwyg_gen() + 1);
+        wysiwyg_dirty.set(false);
         cursor.set((1, 1));
         selected_chars.set(0);
         let to_write = content.clone();
@@ -425,7 +426,7 @@ pub fn App() -> Element {
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     }
                     do_save(false, false);
                 });
@@ -434,7 +435,7 @@ pub fn App() -> Element {
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     }
                     do_save(true, false);
                 });
@@ -443,7 +444,7 @@ pub fn App() -> Element {
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     } else {
                         flush_editor_to_tab();
                     }
@@ -479,7 +480,7 @@ pub fn App() -> Element {
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     } else {
                         flush_editor_to_tab();
                     }
@@ -499,7 +500,7 @@ pub fn App() -> Element {
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     } else {
                         flush_editor_to_tab();
                     }
@@ -519,7 +520,7 @@ pub fn App() -> Element {
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     } else {
                         flush_editor_to_tab();
                     }
@@ -539,7 +540,7 @@ pub fn App() -> Element {
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     } else {
                         flush_editor_to_tab();
                     }
@@ -562,6 +563,9 @@ pub fn App() -> Element {
                 }
                 let view = workspace().view_mode;
                 spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                    }
                     commit_view_to_tab(view, prev, tabs, editor_text).await;
                     tabs.write().activate(id);
                     load_tab_into_editor(id);
@@ -590,6 +594,9 @@ pub fn App() -> Element {
                 let prev = active_id();
                 let view = workspace().view_mode;
                 spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                    }
                     commit_view_to_tab(view, prev, tabs, editor_text).await;
                     tabs.write().next();
                     if let Some(d) = tabs().active_doc() {
@@ -601,6 +608,9 @@ pub fn App() -> Element {
                 let prev = active_id();
                 let view = workspace().view_mode;
                 spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                    }
                     commit_view_to_tab(view, prev, tabs, editor_text).await;
                     tabs.write().prev();
                     if let Some(d) = tabs().active_doc() {
@@ -758,12 +768,16 @@ pub fn App() -> Element {
                 let prev = workspace().view_mode;
                 spawn(async move {
                     if prev == ViewMode::Wysiwyg && mode != ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        if wysiwyg_dirty() {
+                            flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                        }
+                        wysiwyg_dirty.set(false);
                     }
                     if mode == ViewMode::Wysiwyg {
                         let html = preview_html(&tabs(), &editor_text(), workspace().root.as_deref());
                         wysiwyg_seed.set(html);
                         wysiwyg_gen.set(wysiwyg_gen() + 1);
+                        wysiwyg_dirty.set(false);
                     }
                     workspace.write().view_mode = mode;
                     persist();
@@ -806,7 +820,39 @@ pub fn App() -> Element {
             Command::JumpTo { line, byte: _ } => {
                 spawn(async move {
                     ui::editor::cm_goto_line(line).await;
+                    let mut eval = document::eval("setTimeout(() => dioxus.send(true), 30);");
+                    let _ = eval.recv::<bool>().await;
+                    ui::editor::cm_goto_line(line).await;
                 });
+            }
+            Command::ReloadTab { id } => {
+                let path = tabs()
+                    .docs
+                    .iter()
+                    .find(|d| d.id == id)
+                    .and_then(|d| d.path.clone());
+                let Some(path) = path else {
+                    return;
+                };
+                crate::watch::ignore_path(path.clone(), 2500);
+                if let Ok(text) = fs::io::read_text(&path) {
+                    let stamp = fs::io::file_stamp(&path);
+                    tabs.with_mut(|t| {
+                        if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                            d.content.clone_from(&text);
+                            d.saved_content.clone_from(&text);
+                            d.set_disk_stamp(stamp);
+                            d.orphaned = false;
+                            d.history = vec![text.clone()];
+                            d.hist_idx = 0;
+                        }
+                    });
+                    if active_id() == Some(id) {
+                        applying_hist.set(true);
+                        load_tab_into_editor(id);
+                    }
+                    publish_open_stamps(&tabs());
+                }
             }
             Command::ShowShortcuts => dialog.set(Some(Dialog::Shortcuts)),
             Command::ShowInfo => dialog.set(Some(Dialog::Info)),
@@ -814,7 +860,7 @@ pub fn App() -> Element {
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs).await;
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     } else {
                         flush_editor_to_tab();
                     }
@@ -842,6 +888,18 @@ pub fn App() -> Element {
     let text = editor_text();
     let html = preview_html(&tset, &text, w.root.as_deref());
     let words = word_count(&text);
+    let chars_total = render::char_count(&text);
+    let win_title = match tset.active_doc() {
+        Some(d) => {
+            if let Some(p) = &d.path {
+                format!("{} - {}", crate::version::APP_NAME, p.display())
+            } else {
+                format!("{} - {}", crate::version::APP_NAME, d.title(t(lang, "untitled")))
+            }
+        }
+        None => crate::version::APP_NAME.to_string(),
+    };
+    dioxus::desktop::window().set_title(&win_title);
     let (line, col) = cursor();
     let outline = outline::build_outline(&text);
     let split_class = match w.view_mode {
@@ -897,10 +955,6 @@ pub fn App() -> Element {
                     DragMode::Sidebar => {
                         let width = (x - 44.0).clamp(140.0, 640.0);
                         workspace.write().sidebar_width = width as f32;
-                    }
-                    DragMode::Split { left, width } => {
-                        let ratio = ((x - left) / width.max(1.0)) as f32;
-                        workspace.write().split_ratio = ratio.clamp(0.2, 0.8);
                     }
                     DragMode::None => {}
                 }
@@ -993,12 +1047,15 @@ pub fn App() -> Element {
                             on_next: move |_| {
                                 let hits = fs::search::find_in_text(&editor_text(), &find_query(), false);
                                 if hits.is_empty() { return; }
-                                let i = (find_idx() + 1) % hits.len();
-                                find_idx.set(i);
+                                let i = find_idx() % hits.len();
+                                find_idx.set((i + 1) % hits.len());
                                 let (_l, a, b) = hits[i];
                                 let text = editor_text();
+                                let view = workspace().view_mode;
                                 spawn(async move {
                                     ui::editor::set_cm_selection(byte_to_utf16(&text, a), byte_to_utf16(&text, b)).await;
+                                    let kind = if view == ViewMode::Wysiwyg { "wysiwyg" } else { "preview" };
+                                    ui::editor::scroll_search_mark(kind, i).await;
                                 });
                             },
                             on_prev: move |_| {
@@ -1076,14 +1133,26 @@ pub fn App() -> Element {
                                     spawn(async move {
                                         let mut eval = document::eval(
                                             r#"
-                                            const r = document.querySelector('.split').getBoundingClientRect();
-                                            dioxus.send({left: r.left, width: r.width});
+                                            const split = document.querySelector('.split');
+                                            const source = document.querySelector('.source-pane');
+                                            if (!split || !source) { dioxus.send(null); return; }
+                                            const r = split.getBoundingClientRect();
+                                            const move = (ev) => {
+                                                const ratio = Math.min(0.8, Math.max(0.2, (ev.clientX - r.left) / r.width));
+                                                source.style.flex = '0 0 ' + (ratio * 100) + '%';
+                                                window.__splitRatio = ratio;
+                                            };
+                                            const up = () => {
+                                                window.removeEventListener('mousemove', move);
+                                                window.removeEventListener('mouseup', up);
+                                                dioxus.send(window.__splitRatio != null ? window.__splitRatio : 0.5);
+                                            };
+                                            window.addEventListener('mousemove', move);
+                                            window.addEventListener('mouseup', up);
                                             "#,
                                         );
-                                        #[derive(serde::Deserialize)]
-                                        struct Rect { left: f64, width: f64 }
-                                        if let Ok(r) = eval.recv::<Rect>().await {
-                                            drag.set(DragMode::Split { left: r.left, width: r.width });
+                                        if let Ok(ratio) = eval.recv::<f64>().await {
+                                            workspace.write().split_ratio = ratio as f32;
                                         }
                                     });
                                 },
@@ -1111,8 +1180,12 @@ pub fn App() -> Element {
                                     }
                                 },
                                 on_input: move |_| {
+                                    wysiwyg_dirty.set(true);
                                     spawn(async move {
                                         if let Some(html) = ui::editor::wysiwyg_html().await {
+                                            if html.is_empty() {
+                                                return;
+                                            }
                                             let md = html_to_markdown(&html);
                                             editor_text.set(md.clone());
                                             tabs.with_mut(|t| {
@@ -1133,7 +1206,7 @@ pub fn App() -> Element {
                         lang,
                         theme,
                         words,
-                        chars: text.chars().count(),
+                        chars: chars_total,
                         selected_chars: selected_chars(),
                         line,
                         col,
@@ -1352,13 +1425,7 @@ async fn commit_view_to_tab(
         return;
     };
     let content = match view {
-        ViewMode::Wysiwyg => {
-            if let Some(html) = ui::editor::wysiwyg_html().await {
-                html_to_markdown(&html)
-            } else {
-                editor_text()
-            }
-        }
+        ViewMode::Wysiwyg => editor_text(),
         ViewMode::Split => {
             if ui::editor::source_textarea_present().await {
                 ui::editor::read_source_snapshot().await.text
@@ -1519,16 +1586,28 @@ fn preview_html(tabs: &TabSet, text: &str, workspace_root: Option<&Path>) -> Str
     render::markdown_to_html(text, base)
 }
 
-async fn flush_wysiwyg_to_tabs(mut editor_text: Signal<String>, mut tabs: Signal<TabSet>) {
-    if let Some(html) = ui::editor::wysiwyg_html().await {
-        let md = html_to_markdown(&html);
-        editor_text.set(md.clone());
-        tabs.with_mut(|t| {
-            if let Some(d) = t.active_doc_mut() {
-                d.content = md;
-            }
-        });
+async fn flush_wysiwyg_to_tabs(
+    mut editor_text: Signal<String>,
+    mut tabs: Signal<TabSet>,
+    mut dirty: Signal<bool>,
+) {
+    if !dirty() {
+        return;
     }
+    let Some(html) = ui::editor::wysiwyg_html().await else {
+        return;
+    };
+    if html.is_empty() {
+        return;
+    }
+    let md = html_to_markdown(&html);
+    editor_text.set(md.clone());
+    tabs.with_mut(|t| {
+        if let Some(d) = t.active_doc_mut() {
+            d.content = md;
+        }
+    });
+    dirty.set(false);
 }
 
 fn raise_window() {
@@ -1760,8 +1839,8 @@ fn export_current(tabs: &TabSet, text: &str, pdf: bool) {
     spawn(async move {
         if pdf {
             if let Some(path) = fs::io::pick_export(&stem, "pdf", "PDF").await {
-                if let Err(err) = crate::export::pdf::write_pdf(&path, &md, &stem) {
-                    let _ = err;
+                if crate::export::pdf::write_pdf_html(&path, &html).is_err() {
+                    let _ = crate::export::pdf::write_pdf(&path, &md, &stem);
                 }
             }
         } else if let Some(path) = fs::io::pick_export(&stem, "html", "HTML").await {
@@ -1810,6 +1889,9 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
         return;
     }
     let handled = match (ch.as_str(), shift, alt) {
+        ("z", false, false) => Some(Command::Undo),
+        ("y", false, false) => Some(Command::Redo),
+        ("z", true, false) => Some(Command::Redo),
         ("d", false, false) => Some(Command::Duplicate),
         ("n", false, false) => Some(Command::NewTab),
         ("o", true, false) => Some(Command::OpenFolder),
@@ -1879,8 +1961,6 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
             prefix: "~~",
             suffix: "~~",
         })),
-        ("z", false, false) => Some(Command::Undo),
-        ("y", false, false) => Some(Command::Redo),
         _ => None,
     };
     if let Some(cmd) = handled {

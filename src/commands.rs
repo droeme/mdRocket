@@ -38,6 +38,7 @@ pub enum Command {
     SetTheme(Theme),
     SetLanguage(Lang),
     JumpTo { line: usize, byte: usize },
+    ReloadTab { id: TabId },
     ShowShortcuts,
     ShowInfo,
     Undo,

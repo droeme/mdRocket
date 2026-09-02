@@ -109,7 +109,7 @@ fn FileTree(
                 let name = node.name.clone();
                 rsx! {
                     div {
-                        class: "tree-row",
+                        class: if is_dir { "tree-row is-dir" } else { "tree-row is-file" },
                         style: "padding-left: {pad}px",
                         onclick: move |_| {
                             menu.set(None);

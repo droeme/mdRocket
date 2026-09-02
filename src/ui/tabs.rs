@@ -130,6 +130,7 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                     class: "tab-menu",
                     style: "left: {m.x}px; top: {m.y}px",
                     onmousedown: move |e| e.stop_propagation(),
+                    button { onclick: move |_| { menu.set(None); on_cmd.call(Command::ReloadTab { id: m.id }); }, "{t(lang, \"cmd.reload_tab\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseTab { id: m.id, force: false }); }, "{t(lang, \"cmd.close_tab\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseLeft { id: m.id, force: false }); }, "{t(lang, \"cmd.close_left\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseRight { id: m.id, force: false }); }, "{t(lang, \"cmd.close_right\")}" }

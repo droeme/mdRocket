@@ -14,6 +14,74 @@ pub fn write_pdf(path: &Path, markdown: &str, title: &str) -> Result<(), String>
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
+/// Print HTML (same as preview) via installed Edge/Chrome. Looks like the editor.
+pub fn write_pdf_html(path: &Path, html: &str) -> Result<(), String> {
+    if print_html_chromium(html, path) {
+        return Ok(());
+    }
+    Err("HTML-PDF-Druck nicht verfügbar".into())
+}
+
+fn print_html_chromium(html: &str, dest: &Path) -> bool {
+    let Some(browser) = find_chromium() else {
+        return false;
+    };
+    let tmp_dir = std::env::temp_dir();
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(1);
+    let html_path = tmp_dir.join(format!("markdown-rocket-{id}.html"));
+    let pdf_path = dest.to_path_buf();
+    if std::fs::write(&html_path, html).is_err() {
+        return false;
+    }
+    let html_url = format!("file:///{}", html_path.display().to_string().replace('\\', "/"));
+    let pdf_arg = format!("--print-to-pdf={}", pdf_path.display());
+    let mut cmd = std::process::Command::new(&browser);
+    cmd.args([
+        "--headless",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-pdf-header-footer",
+        "--run-all-compositor-stages-before-draw",
+        "--virtual-time-budget=8000",
+        &pdf_arg,
+        &html_url,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+    let _ = std::fs::remove_file(&html_path);
+    ok && pdf_path.is_file() && pdf_path.metadata().map(|m| m.len() > 200).unwrap_or(false)
+}
+
+fn find_chromium() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(pf) = std::env::var("PROGRAMFILES") {
+        candidates.push(format!(r"{pf}\Microsoft\Edge\Application\msedge.exe"));
+        candidates.push(format!(r"{pf}\Google\Chrome\Application\chrome.exe"));
+    }
+    if let Ok(pf) = std::env::var("PROGRAMFILES(X86)") {
+        candidates.push(format!(r"{pf}\Microsoft\Edge\Application\msedge.exe"));
+        candidates.push(format!(r"{pf}\Google\Chrome\Application\chrome.exe"));
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(format!(r"{local}\Google\Chrome\Application\chrome.exe"));
+        candidates.push(format!(r"{local}\Microsoft\Edge\Application\msedge.exe"));
+    }
+    candidates.push("/usr/bin/google-chrome".into());
+    candidates.push("/usr/bin/chromium".into());
+    candidates.push("/usr/bin/microsoft-edge".into());
+    candidates
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.is_file())
+}
+
 #[derive(Clone)]
 enum Block {
     Heading { level: u8, text: String },
@@ -22,6 +90,7 @@ enum Block {
     Code(String),
     Quote(String),
     Hr,
+    Table { headers: Vec<String>, rows: Vec<Vec<String>> },
 }
 
 fn collect_blocks(markdown: &str) -> Vec<Block> {
@@ -33,6 +102,12 @@ fn collect_blocks(markdown: &str) -> Vec<Block> {
     let mut in_list_item = false;
     let mut ordered = false;
     let mut ol_index = 0usize;
+    let mut in_table = false;
+    let mut in_table_head = false;
+    let mut table_headers: Vec<String> = Vec::new();
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+    let mut table_row: Vec<String> = Vec::new();
+    let mut cell_buf = String::new();
 
     for ev in parser {
         match ev {
@@ -98,8 +173,48 @@ fn collect_blocks(markdown: &str) -> Vec<Block> {
                 });
                 ol_index += 1;
             }
+            Event::Start(Tag::Table(_)) => {
+                in_table = true;
+                table_headers.clear();
+                table_rows.clear();
+                table_row.clear();
+            }
+            Event::End(TagEnd::Table) => {
+                in_table = false;
+                blocks.push(Block::Table {
+                    headers: std::mem::take(&mut table_headers),
+                    rows: std::mem::take(&mut table_rows),
+                });
+            }
+            Event::Start(Tag::TableHead) => {
+                in_table_head = true;
+            }
+            Event::End(TagEnd::TableHead) => {
+                in_table_head = false;
+                table_headers = std::mem::take(&mut table_row);
+            }
+            Event::Start(Tag::TableRow) => {
+                table_row.clear();
+            }
+            Event::End(TagEnd::TableRow) => {
+                if !in_table_head && !table_row.is_empty() {
+                    table_rows.push(std::mem::take(&mut table_row));
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                cell_buf.clear();
+            }
+            Event::End(TagEnd::TableCell) => {
+                table_row.push(std::mem::take(&mut cell_buf));
+            }
             Event::Rule => blocks.push(Block::Hr),
-            Event::Text(t) | Event::Code(t) => text_buf.push_str(&t),
+            Event::Text(t) | Event::Code(t) => {
+                if in_table {
+                    cell_buf.push_str(&t);
+                } else {
+                    text_buf.push_str(&t);
+                }
+            }
             Event::SoftBreak | Event::HardBreak => text_buf.push(' '),
             _ => {}
         }
@@ -221,6 +336,37 @@ fn build_pdf(title: &str, blocks: &[Block]) -> Result<Vec<u8>, String> {
                     y,
                     PAGE_W - MARGIN
                 ));
+                y -= 8.0;
+            }
+            Block::Table { headers, rows } => {
+                let cols = headers.len().max(rows.iter().map(|r| r.len()).max().unwrap_or(1)).max(1);
+                let inner = PAGE_W - 2.0 * MARGIN;
+                let col_w = inner / cols as f32;
+                let size = 9.5;
+                let row_h = size * 1.45 + 8.0;
+                let n_rows = 1 + rows.len();
+                ensure(row_h * n_rows as f32 + 8.0, &mut ops, &mut pages, &mut y);
+                let draw_row = |ops: &mut String, y: f32, cells: &[String], bold: bool| {
+                    ops.push_str("0.75 0.75 0.75 RG 0.97 0.97 0.97 rg\n");
+                    ops.push_str(&format!(
+                        "{0:.1} {1:.1} {2:.1} {3:.1} re S\n",
+                        MARGIN,
+                        y - row_h + 4.0,
+                        inner,
+                        row_h
+                    ));
+                    for (i, cell) in cells.iter().enumerate() {
+                        let x = MARGIN + i as f32 * col_w + 4.0;
+                        emit_text(ops, x, y - size, size, bold, cell);
+                    }
+                };
+                y -= 4.0;
+                draw_row(&mut ops, y, headers, true);
+                y -= row_h;
+                for row in rows {
+                    draw_row(&mut ops, y, row, false);
+                    y -= row_h;
+                }
                 y -= 8.0;
             }
         }
