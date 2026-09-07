@@ -34,27 +34,16 @@ pub fn markdown_to_html(markdown: &str, base_dir: Option<&Path>) -> String {
 }
 
 fn inject_src_lines(markdown: &str, html: String) -> String {
-    let mut headings = Vec::new();
-    let mut line = 1usize;
-    for row in markdown.lines() {
-        let t = row.trim_start();
-        if t.starts_with('#') {
-            let level = t.chars().take_while(|c| *c == '#').count();
-            if (1..=6).contains(&level) && t[level..].starts_with(' ') {
-                headings.push((line, level));
-            }
-        }
-        line += 1;
-    }
+    let headings = crate::markdown::outline::heading_marks(markdown);
     let mut out = html;
     let mut from = 0usize;
-    for (line, level) in headings {
-        let tag = format!("<h{level}");
+    for (idx, h) in headings.iter().enumerate() {
+        let tag = format!("<h{}", h.level);
         if let Some(rel) = out.get(from..).and_then(|s| s.find(&tag)) {
-            let idx = from + rel + tag.len();
-            let attr = format!(" data-src-line=\"{line}\"");
-            out.insert_str(idx, &attr);
-            from = idx + attr.len();
+            let at = from + rel + tag.len();
+            let attr = format!(" data-src-line=\"{}\" data-outline-idx=\"{idx}\"", h.line);
+            out.insert_str(at, &attr);
+            from = at + attr.len();
         }
     }
     out
@@ -191,12 +180,12 @@ pub fn sanitize(html: &str) -> String {
         .add_tag_attributes("a", ["href", "title"])
         .add_tag_attributes("code", ["class"])
         .add_tag_attributes("pre", ["class"])
-        .add_tag_attributes("h1", ["id", "data-src-line"])
-        .add_tag_attributes("h2", ["id", "data-src-line"])
-        .add_tag_attributes("h3", ["id", "data-src-line"])
-        .add_tag_attributes("h4", ["id", "data-src-line"])
-        .add_tag_attributes("h5", ["id", "data-src-line"])
-        .add_tag_attributes("h6", ["id", "data-src-line"])
+        .add_tag_attributes("h1", ["id", "data-src-line", "data-outline-idx"])
+        .add_tag_attributes("h2", ["id", "data-src-line", "data-outline-idx"])
+        .add_tag_attributes("h3", ["id", "data-src-line", "data-outline-idx"])
+        .add_tag_attributes("h4", ["id", "data-src-line", "data-outline-idx"])
+        .add_tag_attributes("h5", ["id", "data-src-line", "data-outline-idx"])
+        .add_tag_attributes("h6", ["id", "data-src-line", "data-outline-idx"])
         .add_url_schemes(["http", "https", "mailto", "mdasset"]);
     builder.clean(html).to_string()
 }
@@ -234,5 +223,23 @@ mod tests {
         let html = markdown_to_html("<script>alert(1)</script>\n\nHi", None);
         assert!(!html.to_lowercase().contains("<script"));
         assert!(html.contains("Hi"));
+    }
+
+    #[test]
+    fn last_heading_keeps_src_line() {
+        let md = "# A\n\npara\n\n## B\n\nmore\n\n### C\n";
+        let html = markdown_to_html(md, None);
+        assert!(html.contains("data-src-line=\"1\""));
+        assert!(html.contains("data-src-line=\"5\""));
+        assert!(html.contains("data-src-line=\"9\""));
+        assert!(html.contains("data-outline-idx=\"2\""));
+    }
+
+    #[test]
+    fn fence_heading_does_not_steal_src_line() {
+        let md = "```\n# not heading\n```\n\n# Real\n";
+        let html = markdown_to_html(md, None);
+        assert_eq!(html.matches("data-src-line=").count(), 1);
+        assert!(html.contains("data-src-line=\"5\""));
     }
 }

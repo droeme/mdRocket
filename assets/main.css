@@ -319,6 +319,48 @@ button:disabled { opacity: 0.45; cursor: default; }
   background: var(--bg-selected);
   color: var(--fg-strong);
 }
+.table-tool { position: relative; display: flex; }
+.table-picker {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 50;
+  background: var(--bg-toolbar);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 8px;
+  min-width: 168px;
+}
+.table-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 16px);
+  gap: 3px;
+}
+.table-picker-cell {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--bg);
+}
+.table-picker-cell.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.table-picker-caption {
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-muted);
+  text-align: center;
+}
+.md-body h1, .md-body h2, .md-body h3,
+.md-body h4, .md-body h5, .md-body h6 {
+  scroll-margin-top: 16px;
+  scroll-margin-bottom: 40vh;
+}
 .tabstrip {
   display: flex;
   background: var(--bg-tab);

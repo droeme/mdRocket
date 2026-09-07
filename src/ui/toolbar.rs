@@ -5,8 +5,16 @@ use crate::state::workspace::ViewMode;
 use dioxus::prelude::*;
 
 #[component]
-pub fn Toolbar(lang: Lang, view: ViewMode, find_open: bool, on_cmd: EventHandler<Command>) -> Element {
+pub fn Toolbar(
+    lang: Lang,
+    view: ViewMode,
+    find_open: bool,
+    on_cmd: EventHandler<Command>,
+    mut open: Signal<Option<&'static str>>,
+) -> Element {
     let tip = |key: &'static str, accel: &str| format!("{} ({accel})", t(lang, key));
+    let mut hover = use_signal(|| (0u32, 0u32));
+    let table_open = open() == Some("table");
 
     rsx! {
         div { class: "toolbar",
@@ -41,7 +49,35 @@ pub fn Toolbar(lang: Lang, view: ViewMode, find_open: bool, on_cmd: EventHandler
             }
             div { class: "group",
                 ToolBtn { label: "―".to_string(), title: tip("fmt.hr", "Ctrl+Shift+H"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Hr))) }
-                ToolBtn { label: "▦".to_string(), title: tip("fmt.table", "Ctrl+Shift+K"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Table))) }
+                div {
+                    class: "table-tool",
+                    onclick: move |e| e.stop_propagation(),
+                    ToolBtn {
+                        label: "▦".to_string(),
+                        title: tip("fmt.table", "Ctrl+Shift+K"),
+                        active: table_open,
+                        wide: false,
+                        onclick: move |_| {
+                            if open() == Some("table") {
+                                open.set(None);
+                            } else {
+                                hover.set((0, 0));
+                                open.set(Some("table"));
+                            }
+                        }
+                    }
+                    if table_open {
+                        TablePicker {
+                            lang,
+                            hover,
+                            on_pick: move |(rows, cols)| {
+                                open.set(None);
+                                hover.set((0, 0));
+                                on_cmd.call(Command::InsertTable { rows, cols });
+                            }
+                        }
+                    }
+                }
                 ToolBtn { label: "fn".to_string(), title: tip("fmt.footnote", "Ctrl+Alt+F"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Footnote))) }
                 ToolBtn { label: "⏱".to_string(), title: tip("fmt.timestamp", "Ctrl+Shift+D"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::Timestamp))) }
                 ToolBtn { label: "dl".to_string(), title: tip("fmt.deflist", ""), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::Snippet(SnippetKind::DefList))) }
@@ -90,6 +126,50 @@ fn ToolBtn(
             onmousedown: move |e| e.prevent_default(),
             onclick: move |e| onclick.call(e),
             "{label}"
+        }
+    }
+}
+
+const TABLE_PICKER_MAX: u32 = 8;
+
+#[component]
+fn TablePicker(
+    lang: Lang,
+    mut hover: Signal<(u32, u32)>,
+    on_pick: EventHandler<(usize, usize)>,
+) -> Element {
+    let (hr, hc) = hover();
+    let label = if hr == 0 || hc == 0 {
+        t(lang, "fmt.table_pick").to_string()
+    } else {
+        format!("{hc} × {hr} {}", t(lang, "fmt.table"))
+    };
+    rsx! {
+        div {
+            class: "table-picker",
+            onmouseleave: move |_| hover.set((0, 0)),
+            div { class: "table-picker-grid",
+                for r in 1..=TABLE_PICKER_MAX {
+                    for c in 1..=TABLE_PICKER_MAX {
+                        {
+                            let on = r <= hr && c <= hc && hr > 0 && hc > 0;
+                            let class = if on { "table-picker-cell on" } else { "table-picker-cell" };
+                            rsx! {
+                                button {
+                                    class: "{class}",
+                                    title: "{c} × {r}",
+                                    onmouseenter: move |_| hover.set((r, c)),
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        on_pick.call((r as usize, c as usize));
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "table-picker-caption", "{label}" }
         }
     }
 }

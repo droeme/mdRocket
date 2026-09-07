@@ -20,7 +20,7 @@ pub fn Sidebar(
     on_open_path: EventHandler<PathBuf>,
     on_toggle_dir: EventHandler<PathBuf>,
     on_search: EventHandler<(String, bool, bool, bool, bool)>,
-    on_jump: EventHandler<(usize, usize)>,
+    on_jump: EventHandler<(usize, usize, String)>,
     on_open_hit: EventHandler<SearchHit>,
     on_clear_search: EventHandler<()>,
 ) -> Element {
@@ -179,19 +179,20 @@ fn FileTree(
 }
 
 #[component]
-fn OutlineTree(nodes: Vec<OutlineNode>, on_jump: EventHandler<(usize, usize)>) -> Element {
+fn OutlineTree(nodes: Vec<OutlineNode>, on_jump: EventHandler<(usize, usize, String)>) -> Element {
     rsx! {
         for node in nodes.into_iter() {
             {
                 let line = node.line;
                 let byte = node.byte;
+                let title = node.title.clone();
                 let pad = 8 + (node.level as u32).saturating_sub(1) * 12;
                 let kids = node.children.clone();
                 rsx! {
                     div {
                         class: "tree-row",
                         style: "padding-left: {pad}px",
-                        onclick: move |_| on_jump.call((line, byte)),
+                        onclick: move |_| on_jump.call((line, byte, title.clone())),
                         span { class: "label", "{node.title}" }
                     }
                     OutlineTree { nodes: kids, on_jump }

@@ -332,6 +332,53 @@ pub fn move_line(text: &str, start: usize, end: usize, dir: i8) -> WrapResult {
     }
 }
 
+pub fn gfm_table(rows: usize, cols: usize) -> String {
+    let cols = cols.clamp(1, 20);
+    let rows = rows.clamp(1, 50);
+    let row = || {
+        let mut s = String::from("|");
+        for _ in 0..cols {
+            s.push_str("   |");
+        }
+        s
+    };
+    let mut sep = String::from("|");
+    for _ in 0..cols {
+        sep.push_str(" --- |");
+    }
+    let mut out = row();
+    out.push('\n');
+    out.push_str(&sep);
+    for _ in 1..rows {
+        out.push('\n');
+        out.push_str(&row());
+    }
+    out
+}
+
+pub fn table_html(rows: usize, cols: usize) -> String {
+    let cols = cols.clamp(1, 20);
+    let rows = rows.clamp(1, 50);
+    let mut s = String::from("<table><thead><tr>");
+    for _ in 0..cols {
+        s.push_str("<th><br></th>");
+    }
+    s.push_str("</tr></thead>");
+    if rows > 1 {
+        s.push_str("<tbody>");
+        for _ in 1..rows {
+            s.push_str("<tr>");
+            for _ in 0..cols {
+                s.push_str("<td><br></td>");
+            }
+            s.push_str("</tr>");
+        }
+        s.push_str("</tbody>");
+    }
+    s.push_str("</table>");
+    s
+}
+
 pub fn insert_snippet(text: &str, start: usize, end: usize, snippet: &str, select_from: usize, select_len: usize) -> WrapResult {
     let (start, end) = ordered(start, end, text.len());
     let selected = &text[start..end];
@@ -525,5 +572,16 @@ mod tests {
         assert_eq!(r.text, "b\na\nc");
         let r = move_line("a\nb\nc", 0, 0, 1);
         assert_eq!(r.text, "b\na\nc");
+    }
+
+    #[test]
+    fn gfm_table_size() {
+        let t = gfm_table(3, 4);
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].matches('|').count(), 5);
+        assert!(lines[1].contains("---"));
+        assert_eq!(table_html(2, 3).matches("<th>").count(), 3);
+        assert_eq!(table_html(2, 3).matches("<td>").count(), 3);
     }
 }

@@ -60,6 +60,7 @@ pub fn App() -> Element {
     let mut selected_chars = use_signal(|| 0usize);
     let mut tree_loading = use_signal(|| false);
     let mut wysiwyg_dirty = use_signal(|| false);
+    let ignore_wysiwyg = use_signal(|| false);
 
     use_hook(|| {
         let mut t = tabs.write();
@@ -640,18 +641,18 @@ pub fn App() -> Element {
                     Some(text)
                 });
                 if let Some(text) = text {
-                    applying_hist.set(true);
-                    editor_text.set(text.clone());
-                    spawn(async move {
-                        let snap = ui::editor::read_source_snapshot().await;
-                        let utf16_len = byte_to_utf16(&text, text.len());
-                        let from = snap.from.min(utf16_len);
-                        let to = snap.to.min(utf16_len);
-                        ui::editor::set_source_text_preserving_view(
-                            &text, from, to, snap.scroll_top, snap.scroll_left,
-                        )
-                        .await;
-                    });
+                    apply_history_restore(
+                        text,
+                        workspace().view_mode,
+                        &tabs(),
+                        workspace().root.as_deref(),
+                        applying_hist,
+                        editor_text,
+                        wysiwyg_seed,
+                        wysiwyg_gen,
+                        wysiwyg_dirty,
+                        ignore_wysiwyg,
+                    );
                 }
             }
             Command::Redo => {
@@ -666,19 +667,60 @@ pub fn App() -> Element {
                     Some(text)
                 });
                 if let Some(text) = text {
-                    applying_hist.set(true);
-                    editor_text.set(text.clone());
-                    spawn(async move {
-                        let snap = ui::editor::read_source_snapshot().await;
-                        let utf16_len = byte_to_utf16(&text, text.len());
-                        let from = snap.from.min(utf16_len);
-                        let to = snap.to.min(utf16_len);
-                        ui::editor::set_source_text_preserving_view(
-                            &text, from, to, snap.scroll_top, snap.scroll_left,
-                        )
-                        .await;
-                    });
+                    apply_history_restore(
+                        text,
+                        workspace().view_mode,
+                        &tabs(),
+                        workspace().root.as_deref(),
+                        applying_hist,
+                        editor_text,
+                        wysiwyg_seed,
+                        wysiwyg_gen,
+                        wysiwyg_dirty,
+                        ignore_wysiwyg,
+                    );
                 }
+            }
+            Command::InsertTable { rows, cols } => {
+                if tabs().active.is_none() {
+                    return;
+                }
+                let view = workspace().view_mode;
+                if view == ViewMode::Wysiwyg {
+                    let html = wrap::table_html(rows, cols);
+                    wysiwyg_dirty.set(true);
+                    spawn(async move {
+                        ui::editor::wysiwyg_exec("insertHTML", &html).await;
+                    });
+                    return;
+                }
+                spawn(async move {
+                    let snap = ui::editor::read_source_snapshot().await;
+                    let text = if snap.text.is_empty() { editor_text() } else { snap.text.clone() };
+                    let from = utf16_to_byte(&text, snap.from);
+                    let to = utf16_to_byte(&text, snap.to);
+                    let snip = wrap::gfm_table(rows, cols);
+                    let result = wrap::insert_snippet(&text, from, to, &snip, 2, 1);
+                    let a = byte_to_utf16(&result.text, result.selection_start);
+                    let b = byte_to_utf16(&result.text, result.selection_end);
+                    ui::editor::set_source_text_preserving_view(
+                        &result.text,
+                        a,
+                        b,
+                        snap.scroll_top,
+                        snap.scroll_left,
+                    )
+                    .await;
+                    editor_text.set(result.text.clone());
+                    tabs.with_mut(|t| {
+                        if let Some(d) = t.active_doc_mut() {
+                            d.content.clone_from(&result.text);
+                            d.push_history(&result.text);
+                        }
+                    });
+                    let (l, c) = wrap::line_col_at(&result.text, result.selection_start);
+                    cursor.set((l, c));
+                });
             }
             Command::Format(action) => {
                 if tabs().active.is_none() {
@@ -817,12 +859,12 @@ pub fn App() -> Element {
                 config.write().language = l;
                 persist();
             }
-            Command::JumpTo { line, byte: _ } => {
+            Command::JumpTo { line, title, .. } => {
                 spawn(async move {
-                    ui::editor::cm_goto_line(line).await;
-                    let mut eval = document::eval("setTimeout(() => dioxus.send(true), 30);");
+                    ui::editor::cm_goto_line(line, &title).await;
+                    let mut eval = document::eval("setTimeout(() => dioxus.send(true), 50);");
                     let _ = eval.recv::<bool>().await;
-                    ui::editor::cm_goto_line(line).await;
+                    ui::editor::cm_goto_line(line, &title).await;
                 });
             }
             Command::ReloadTab { id } => {
@@ -1003,7 +1045,7 @@ pub fn App() -> Element {
                                 search_hits.set(hits_in_text(&path, &editor_text(), &q, case_s));
                             }
                         },
-                        on_jump: move |(line, byte)| on_cmd(Command::JumpTo { line, byte }),
+                        on_jump: move |(line, byte, title)| on_cmd(Command::JumpTo { line, byte, title }),
                         on_open_hit: move |hit: SearchHit| {
                             search_hl.set(search_query());
                             open_path(hit.path.clone());
@@ -1028,7 +1070,7 @@ pub fn App() -> Element {
                     if tree_loading() {
                         div { class: "loading-overlay", "{t(lang, \"status.loading\")}" }
                     }
-                    ui::toolbar::Toolbar { lang, view: w.view_mode, find_open: find_open(), on_cmd }
+                    ui::toolbar::Toolbar { lang, view: w.view_mode, find_open: find_open(), on_cmd, open: menu_open }
                     if find_open() {
                         FindBar {
                             lang,
@@ -1180,10 +1222,20 @@ pub fn App() -> Element {
                                     }
                                 },
                                 on_input: move |_| {
+                                    if ignore_wysiwyg() {
+                                        return;
+                                    }
                                     wysiwyg_dirty.set(true);
+                                    let seed_gen = wysiwyg_gen();
                                     spawn(async move {
+                                        if ignore_wysiwyg() || wysiwyg_gen() != seed_gen {
+                                            return;
+                                        }
                                         if let Some(html) = ui::editor::wysiwyg_html().await {
                                             if html.is_empty() {
+                                                return;
+                                            }
+                                            if ignore_wysiwyg() || wysiwyg_gen() != seed_gen {
                                                 return;
                                             }
                                             let md = html_to_markdown(&html);
@@ -1586,6 +1638,45 @@ fn preview_html(tabs: &TabSet, text: &str, workspace_root: Option<&Path>) -> Str
     render::markdown_to_html(text, base)
 }
 
+fn apply_history_restore(
+    text: String,
+    view: ViewMode,
+    tabs: &TabSet,
+    workspace_root: Option<&Path>,
+    mut applying_hist: Signal<bool>,
+    mut editor_text: Signal<String>,
+    mut wysiwyg_seed: Signal<String>,
+    mut wysiwyg_gen: Signal<u32>,
+    mut wysiwyg_dirty: Signal<bool>,
+    mut ignore_wysiwyg: Signal<bool>,
+) {
+    applying_hist.set(true);
+    editor_text.set(text.clone());
+    if view == ViewMode::Wysiwyg {
+        ignore_wysiwyg.set(true);
+        let html = preview_html(tabs, &text, workspace_root);
+        wysiwyg_seed.set(html);
+        wysiwyg_gen.set(wysiwyg_gen() + 1);
+        wysiwyg_dirty.set(false);
+        spawn(async move {
+            let mut eval = document::eval("setTimeout(() => dioxus.send(true), 80);");
+            let _ = eval.recv::<bool>().await;
+            ignore_wysiwyg.set(false);
+        });
+        return;
+    }
+    spawn(async move {
+        let snap = ui::editor::read_source_snapshot().await;
+        let utf16_len = byte_to_utf16(&text, text.len());
+        let from = snap.from.min(utf16_len);
+        let to = snap.to.min(utf16_len);
+        ui::editor::set_source_text_preserving_view(
+            &text, from, to, snap.scroll_top, snap.scroll_left,
+        )
+        .await;
+    });
+}
+
 async fn flush_wysiwyg_to_tabs(
     mut editor_text: Signal<String>,
     mut tabs: Signal<TabSet>,
@@ -1804,7 +1895,7 @@ fn wysiwyg_cmd(action: &FormatAction) -> (String, String) {
         FormatAction::Snippet(kind) => match kind {
             crate::commands::SnippetKind::Table => (
                 "insertHTML".into(),
-                "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td></td><td></td></tr></tbody></table>".into(),
+                wrap::table_html(2, 2),
             ),
             crate::commands::SnippetKind::Hr => ("insertHTML".into(), "<hr>".into()),
             crate::commands::SnippetKind::Footnote => ("insertText".into(), "[^1]".into()),

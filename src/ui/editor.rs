@@ -283,12 +283,14 @@ pub async fn set_source_text_and_selection(text: &str, from: usize, to: usize) {
     set_source_text_preserving_view(text, from, to, snap.scroll_top, snap.scroll_left).await;
 }
 
-pub async fn cm_goto_line(line_1: usize) {
-    let eval = document::eval(
+pub async fn cm_goto_line(line_1: usize, title: &str) {
+    let mut eval = document::eval(
         r#"
-        const line = await dioxus.recv();
+        const req = await dioxus.recv();
+        const line = req.line || 1;
+        const title = (req.title || "").trim().toLowerCase();
         const ta = document.getElementById('source-input');
-        if (ta) {
+        if (ta && ta.offsetParent !== null) {
             const lines = ta.value.split('\n');
             let pos = 0;
             for (let i = 0; i < Math.min(lines.length, Math.max(1, line) - 1); i++) {
@@ -301,13 +303,54 @@ pub async fn cm_goto_line(line_1: usize) {
             const g = document.getElementById('line-gutter');
             if (g) g.scrollTop = ta.scrollTop;
         }
-        const heading = document.querySelector('[data-src-line="' + line + '"]');
-        if (heading) {
-            heading.scrollIntoView({ block: "center", inline: "nearest" });
+        const roots = [
+            document.querySelector('.wysiwyg-pane .md-body'),
+            document.querySelector('.preview-pane .md-body'),
+        ].filter(Boolean);
+        const findHeading = (root) => {
+            const heads = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+            if (!heads.length) return null;
+            const byLine = heads.find((h) => h.getAttribute('data-src-line') === String(line));
+            if (byLine) return byLine;
+            if (title) {
+                const byTitle = heads.find((h) => (h.textContent || "").trim().toLowerCase() === title);
+                if (byTitle) return byTitle;
+            }
+            let best = null;
+            let bestDist = Infinity;
+            for (const h of heads) {
+                const n = Number(h.getAttribute('data-src-line'));
+                if (!Number.isFinite(n) || n <= 0) continue;
+                const d = Math.abs(n - line);
+                if (d < bestDist) { bestDist = d; best = h; }
+            }
+            if (best) return best;
+            return heads[heads.length - 1] || null;
+        };
+        const scrollPaneTo = (el) => {
+            const pane = el.closest('.wysiwyg-pane, .preview-pane');
+            if (!pane) {
+                el.scrollIntoView({ block: "start", inline: "nearest" });
+                return;
+            }
+            const pad = 32;
+            const rel = el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+            const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
+            pane.scrollTop = Math.min(max, Math.max(0, rel - pad));
+        };
+        for (const root of roots) {
+            const heading = findHeading(root);
+            if (heading) {
+                scrollPaneTo(heading);
+                try { heading.focus({ preventScroll: true }); } catch (e) {}
+                break;
+            }
         }
+        dioxus.send(true);
         "#,
     );
-    let _ = eval.send(line_1 as i64);
+    let _ = eval.send(serde_json::json!({ "line": line_1 as i64, "title": title }));
+    let _ = eval.recv::<bool>().await;
 }
 
 pub async fn scroll_search_mark(view: &str, index: usize) {

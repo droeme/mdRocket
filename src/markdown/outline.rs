@@ -1,4 +1,4 @@
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineNode {
@@ -9,30 +9,44 @@ pub struct OutlineNode {
     pub children: Vec<OutlineNode>,
 }
 
-pub fn build_outline(markdown: &str) -> Vec<OutlineNode> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadingMark {
+    pub level: u8,
+    pub title: String,
+    pub line: usize,
+    pub byte: usize,
+}
+
+pub fn heading_marks(markdown: &str) -> Vec<HeadingMark> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
     let parser = Parser::new_ext(markdown, options);
-    let mut headings: Vec<(u8, String, usize, usize)> = Vec::new();
+    let mut marks = Vec::new();
     let mut in_heading = false;
     let mut heading_buf = String::new();
     let mut byte_of_heading = 0usize;
+    let mut level_of_heading = 1u8;
     let line_starts = line_start_bytes(markdown);
 
     for (event, range) in parser.into_offset_iter() {
         match event {
-            Event::Start(Tag::Heading { .. }) => {
+            Event::Start(Tag::Heading { level, .. }) => {
                 in_heading = true;
                 heading_buf.clear();
                 byte_of_heading = range.start;
+                level_of_heading = heading_level_u8(level);
             }
             Event::End(TagEnd::Heading(_)) => {
                 in_heading = false;
-                let level = heading_level_from_text(markdown, byte_of_heading);
                 let title = heading_buf.trim().to_string();
                 if !title.is_empty() {
                     let line = line_of(&line_starts, byte_of_heading);
-                    headings.push((level, title, line, byte_of_heading));
+                    marks.push(HeadingMark {
+                        level: level_of_heading,
+                        title,
+                        line,
+                        byte: byte_of_heading,
+                    });
                 }
             }
             Event::Text(t) | Event::Code(t) => {
@@ -43,21 +57,27 @@ pub fn build_outline(markdown: &str) -> Vec<OutlineNode> {
             _ => {}
         }
     }
-
-    nest(headings)
+    marks
 }
 
-fn heading_level_from_text(markdown: &str, byte: usize) -> u8 {
-    let slice = markdown.get(byte..).unwrap_or("");
-    let mut n = 0u8;
-    for c in slice.chars() {
-        if c == '#' && n < 6 {
-            n += 1;
-        } else {
-            break;
-        }
+pub fn build_outline(markdown: &str) -> Vec<OutlineNode> {
+    nest(
+        heading_marks(markdown)
+            .into_iter()
+            .map(|h| (h.level, h.title, h.line, h.byte))
+            .collect(),
+    )
+}
+
+fn heading_level_u8(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
     }
-    if n == 0 { 1 } else { n }
 }
 
 fn line_start_bytes(text: &str) -> Vec<usize> {
@@ -135,5 +155,25 @@ mod tests {
     fn empty_file() {
         assert!(build_outline("").is_empty());
         assert!(build_outline("just text").is_empty());
+    }
+
+    #[test]
+    fn fence_hash_is_not_a_heading() {
+        let md = "```\n# not heading\n```\n\n# Real\n";
+        let marks = heading_marks(md);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].title, "Real");
+        assert_eq!(marks[0].line, 5);
+    }
+
+    #[test]
+    fn setext_and_atx_share_line_numbers() {
+        let md = "Title\n=====\n\n# Other\n";
+        let marks = heading_marks(md);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].title, "Title");
+        assert_eq!(marks[0].line, 1);
+        assert_eq!(marks[1].title, "Other");
+        assert_eq!(marks[1].line, 4);
     }
 }

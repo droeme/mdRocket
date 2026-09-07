@@ -37,7 +37,8 @@ pub enum Command {
     ExportHtml,
     SetTheme(Theme),
     SetLanguage(Lang),
-    JumpTo { line: usize, byte: usize },
+    JumpTo { line: usize, byte: usize, title: String },
+    InsertTable { rows: usize, cols: usize },
     ReloadTab { id: TabId },
     ShowShortcuts,
     ShowInfo,
@@ -99,14 +100,10 @@ fn apply_snippet(text: &str, start: usize, end: usize, kind: SnippetKind) -> Wra
                 insert_snippet(text, start, end, &snip, selected.len() + 4, 4)
             }
         }
-        SnippetKind::Table => insert_snippet(
-            text,
-            start,
-            end,
-            "| A | B |\n| --- | --- |\n|   |   |",
-            2,
-            1,
-        ),
+        SnippetKind::Table => {
+            let snip = crate::markdown::wrap::gfm_table(2, 2);
+            insert_snippet(text, start, end, &snip, 2, 1)
+        }
         SnippetKind::Hr => insert_snippet(text, start, end, "\n\n---\n\n", 4, 0),
         SnippetKind::Footnote => insert_snippet(text, start, end, "[^1]\n\n[^1]: ", 2, 1),
         SnippetKind::Timestamp => {
