@@ -116,6 +116,20 @@ impl TabSet {
         }
     }
 
+    pub fn ids_dirty_in(&self, ids: &[TabId]) -> Vec<TabId> {
+        ids.iter()
+            .copied()
+            .filter(|id| self.docs.iter().any(|d| d.id == *id && d.is_dirty()))
+            .collect()
+    }
+
+    pub fn ids_clean_in(&self, ids: &[TabId]) -> Vec<TabId> {
+        ids.iter()
+            .copied()
+            .filter(|id| self.docs.iter().any(|d| d.id == *id && !d.is_dirty()))
+            .collect()
+    }
+
     pub fn next(&mut self) {
         if self.docs.is_empty() {
             return;
@@ -214,5 +228,19 @@ mod tests {
         assert_eq!(set.docs.len(), 1);
         assert_eq!(set.docs[0].title("Unbenannt"), "Unbenannt");
         let _ = b;
+    }
+
+    #[test]
+    fn dirty_in_keeps_order_and_skips_clean() {
+        let mut set = TabSet::default();
+        let a = set.new_untitled("Unbenannt");
+        let b = set.new_untitled("Unbenannt");
+        let c = set.new_untitled("Unbenannt");
+        set.docs.iter_mut().find(|d| d.id == b).unwrap().content = "edited".into();
+        set.docs.iter_mut().find(|d| d.id == c).unwrap().content = "also".into();
+        let dirty = set.ids_dirty_in(&[a, b, c]);
+        assert_eq!(dirty, vec![b, c]);
+        let clean = set.ids_clean_in(&[a, b, c]);
+        assert_eq!(clean, vec![a]);
     }
 }

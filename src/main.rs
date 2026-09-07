@@ -17,7 +17,7 @@ mod watch;
 use crate::markdown::render::url_to_path;
 use dioxus::desktop::tao::dpi::{LogicalSize, PhysicalPosition};
 use dioxus::desktop::tao::window::Icon;
-use dioxus::desktop::{Config, WindowBuilder};
+use dioxus::desktop::{Config, WindowBuilder, WindowCloseBehaviour};
 use std::borrow::Cow;
 use std::fs as stdfs;
 use std::path::PathBuf;
@@ -74,6 +74,7 @@ fn main() {
     }
     let cfg = Config::new()
         .with_menu(None)
+        .with_close_behaviour(WindowCloseBehaviour::WindowHides)
         .with_custom_head(format!("<style>{css}</style>"))
         .with_window(builder)
         .with_custom_protocol("mdasset", |_webview_id, request| serve_mdasset(request));

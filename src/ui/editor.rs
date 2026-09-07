@@ -452,6 +452,29 @@ pub async fn wysiwyg_html() -> Option<String> {
     eval.recv::<String>().await.ok()
 }
 
+pub async fn set_wysiwyg_html(html: &str) {
+    let mut eval = document::eval(
+        r#"
+        const html = await dioxus.recv();
+        const el = document.querySelector('.wysiwyg-pane .md-body');
+        if (!el) { dioxus.send(false); return; }
+        el.innerHTML = html;
+        try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
+        const sel = window.getSelection();
+        if (sel) {
+            sel.removeAllRanges();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            sel.addRange(range);
+        }
+        dioxus.send(true);
+        "#,
+    );
+    let _ = eval.send(html);
+    let _ = eval.recv::<bool>().await;
+}
+
 #[allow(dead_code)]
 pub async fn print_preview() {
     let _ = document::eval("window.print();");

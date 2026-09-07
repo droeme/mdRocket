@@ -118,4 +118,21 @@ mod tests {
         d.mark_saved();
         assert!(!d.is_dirty());
     }
+
+    #[test]
+    fn undo_steps_walk_history_backwards() {
+        let mut d = Document::from_path(PathBuf::from("a.md"), "a".into());
+        d.push_history("ab");
+        d.content = "ab".into();
+        d.push_history("abc");
+        d.content = "abc".into();
+        assert_eq!(d.hist_idx, 2);
+        d.hist_idx -= 1;
+        d.content.clone_from(&d.history[d.hist_idx as usize]);
+        assert_eq!(d.content, "ab");
+        d.hist_idx -= 1;
+        d.content.clone_from(&d.history[d.hist_idx as usize]);
+        assert_eq!(d.content, "a");
+        assert_eq!(d.history.len(), 3);
+    }
 }

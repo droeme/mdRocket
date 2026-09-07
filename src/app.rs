@@ -12,6 +12,8 @@ use crate::state::tabs::TabSet;
 use crate::state::workspace::{SidebarMode, ViewMode, Workspace};
 use crate::ui;
 use crate::ui::dialogs::Dialog;
+use dioxus::desktop::{use_wry_event_handler, WindowCloseBehaviour};
+use dioxus::desktop::tao::event::{Event as TaoEvent, WindowEvent};
 use dioxus::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -19,9 +21,10 @@ const APP_CSS: &str = include_str!("../assets/main.css");
 
 #[derive(Clone, PartialEq, Eq)]
 enum PendingKind {
-    Close(TabId),
-    CloseMany(Vec<TabId>),
-    Quit,
+    /// Dirty tabs to prompt, front is current. Each save/discard closes that tab.
+    Close(Vec<TabId>),
+    /// Dirty tabs to prompt, front is current. Tabs stay open until the last answer, then exit.
+    Quit(Vec<TabId>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,6 +101,7 @@ pub fn App() -> Element {
     use_hook(|| {
         crate::watch::set_root(workspace.read().root.clone());
         publish_open_stamps(&tabs());
+        dioxus::desktop::window().set_close_behavior(WindowCloseBehaviour::WindowHides);
         #[cfg(windows)]
         {
             use dioxus::desktop::tao::platform::windows::WindowExtWindows;
@@ -123,7 +127,6 @@ pub fn App() -> Element {
             }
         });
         if applying_hist() {
-            applying_hist.set(false);
             return;
         }
         if let Some(id) = bound {
@@ -232,52 +235,139 @@ pub fn App() -> Element {
         publish_open_stamps(&tabs());
     };
 
-    let mut finish_pending_after_save = move || {
-        dialog.set(None);
-        if let Some(p) = pending.take() {
-            match p {
-                PendingKind::Close(id) => {
-                    tabs.write().close(id);
-                    if let Some(doc) = tabs().active_doc() {
-                        load_tab_into_editor(doc.id);
-                    } else {
-                        editor_text.set(String::new());
-                        active_id.set(None);
-                    }
-                    persist();
-                }
-                PendingKind::CloseMany(ids) => {
-                    for id in &ids {
-                        let snapshot = tabs().docs.iter().find(|d| d.id == *id).cloned();
-                        if let Some(d) = snapshot {
-                            if let Some(p) = d.path {
-                                let _ = fs::io::write_text(&p, &d.content);
-                            }
-                        }
-                    }
-                    tabs.write().close_ids(&ids);
-                    if let Some(doc) = tabs().active_doc() {
-                        load_tab_into_editor(doc.id);
-                    } else {
-                        editor_text.set(String::new());
-                        active_id.set(None);
-                    }
-                    persist();
-                }
-                PendingKind::Quit => {
-                    persist();
-                    std::process::exit(0);
-                }
+    let mut sync_editor_after_tab_change = move || {
+        if let Some(doc) = tabs().active_doc() {
+            if active_id() != Some(doc.id) {
+                load_tab_into_editor(doc.id);
             }
+        } else {
+            editor_text.set(String::new());
+            active_id.set(None);
         }
     };
 
-    let mut do_save = move |save_as: bool, then_pending: bool| {
-        flush_editor_to_tab();
-        let Some(doc) = tabs().active_doc().cloned() else {
+    let unsaved_message_for = move |id: TabId| -> String {
+        let lang = config().language;
+        let name = tabs()
+            .docs
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| {
+                d.path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| d.title(t(lang, "untitled")))
+            })
+            .unwrap_or_else(|| t(lang, "untitled").to_string());
+        t(lang, "dlg.save_named").replace("{name}", &name)
+    };
+
+    let mut show_unsaved = move |id: TabId| {
+        dialog.set(Some(Dialog::Unsaved {
+            message: unsaved_message_for(id),
+        }));
+    };
+
+    let mut really_quit = move || {
+        persist();
+        let desktop = dioxus::desktop::window();
+        desktop.set_close_behavior(WindowCloseBehaviour::WindowCloses);
+        desktop.close();
+        std::process::exit(0);
+    };
+
+    let mut advance_pending = move |close_current: bool| {
+        let Some(mut kind) = pending.take() else {
+            dialog.set(None);
             return;
         };
-        let id = doc.id;
+        let (id, is_quit) = match &mut kind {
+            PendingKind::Close(q) => (q.first().copied(), false),
+            PendingKind::Quit(q) => (q.first().copied(), true),
+        };
+        let Some(id) = id else {
+            dialog.set(None);
+            if is_quit {
+                really_quit();
+            }
+            return;
+        };
+        match &mut kind {
+            PendingKind::Close(q) | PendingKind::Quit(q) => {
+                q.remove(0);
+            }
+        }
+        if close_current && !is_quit {
+            tabs.write().close(id);
+            sync_editor_after_tab_change();
+            persist();
+            publish_open_stamps(&tabs());
+        }
+        let rest = match &kind {
+            PendingKind::Close(q) | PendingKind::Quit(q) => q.clone(),
+        };
+        if rest.is_empty() {
+            dialog.set(None);
+            if is_quit {
+                really_quit();
+            } else {
+                persist();
+                publish_open_stamps(&tabs());
+            }
+            return;
+        }
+        pending.set(Some(kind));
+        show_unsaved(rest[0]);
+    };
+
+    let mut begin_close_ids = move |ids: Vec<TabId>, force: bool| {
+        if ids.is_empty() {
+            return;
+        }
+        if force {
+            tabs.write().close_ids(&ids);
+            sync_editor_after_tab_change();
+            persist();
+            publish_open_stamps(&tabs());
+            return;
+        }
+        let dirty = tabs().ids_dirty_in(&ids);
+        let clean = tabs().ids_clean_in(&ids);
+        if !clean.is_empty() {
+            tabs.write().close_ids(&clean);
+            sync_editor_after_tab_change();
+        }
+        if dirty.is_empty() {
+            persist();
+            publish_open_stamps(&tabs());
+            return;
+        }
+        pending.set(Some(PendingKind::Close(dirty.clone())));
+        show_unsaved(dirty[0]);
+    };
+
+    let mut begin_quit = move || {
+        let dirty: Vec<TabId> = tabs()
+            .docs
+            .iter()
+            .filter(|d| d.is_dirty())
+            .map(|d| d.id)
+            .collect();
+        if dirty.is_empty() {
+            really_quit();
+            return;
+        }
+        pending.set(Some(PendingKind::Quit(dirty.clone())));
+        show_unsaved(dirty[0]);
+    };
+
+    let mut do_save = move |id: TabId, save_as: bool, then_pending: bool| {
+        if active_id() == Some(id) {
+            flush_editor_to_tab();
+        }
+        let Some(doc) = tabs().docs.iter().find(|d| d.id == id).cloned() else {
+            return;
+        };
         let content = doc.content.clone();
         let existing = doc.path.clone();
         let need_dialog = save_as || existing.is_none();
@@ -286,8 +376,7 @@ pub fn App() -> Element {
             let Some(path) = existing else {
                 return;
             };
-            if let Err(err) = fs::io::write_text(&path, &content) {
-                let _ = err;
+            if fs::io::write_text(&path, &content).is_err() {
                 dialog.set(Some(Dialog::Notice {
                     title: t(config().language, "dlg.err_title").to_string(),
                     body: t(config().language, "dlg.err_save").to_string(),
@@ -296,7 +385,7 @@ pub fn App() -> Element {
             }
             apply_saved(id, path, content);
             if then_pending {
-                finish_pending_after_save();
+                advance_pending(true);
             }
             return;
         }
@@ -314,7 +403,7 @@ pub fn App() -> Element {
             }
             apply_saved(id, path, content);
             if then_pending {
-                finish_pending_after_save();
+                advance_pending(true);
             }
         });
     };
@@ -429,7 +518,9 @@ pub fn App() -> Element {
                     if view == ViewMode::Wysiwyg {
                         flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     }
-                    do_save(false, false);
+                    if let Some(id) = tabs().active {
+                        do_save(id, false, false);
+                    }
                 });
             }
             Command::SaveAs => {
@@ -438,7 +529,9 @@ pub fn App() -> Element {
                     if view == ViewMode::Wysiwyg {
                         flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
                     }
-                    do_save(true, false);
+                    if let Some(id) = tabs().active {
+                        do_save(id, true, false);
+                    }
                 });
             }
             Command::CloseTab { id, force } => {
@@ -457,24 +550,7 @@ pub fn App() -> Element {
                     } else {
                         id
                     };
-                    let dirty = tabs().docs.iter().any(|d| d.id == id && d.is_dirty());
-                    if dirty && !force {
-                        pending.set(Some(PendingKind::Close(id)));
-                        dialog.set(Some(Dialog::Unsaved {
-                            message: t(config().language, "dlg.save_body").to_string(),
-                        }));
-                        return;
-                    }
-                    tabs.write().close(id);
-                    if let Some(doc) = tabs().active_doc() {
-                        load_tab_into_editor(doc.id);
-                    } else {
-                        editor_text.set(String::new());
-                        active_id.set(None);
-                        applying_hist.set(true);
-                    }
-                    persist();
-                    publish_open_stamps(&tabs());
+                    begin_close_ids(vec![id], force);
                 });
             }
             Command::CloseAll { force } => {
@@ -485,16 +561,7 @@ pub fn App() -> Element {
                     } else {
                         flush_editor_to_tab();
                     }
-                    if close_many_now(tabs().ids_to_close_all(), force, tabs, pending, dialog, config().language) {
-                        if let Some(doc) = tabs().active_doc() {
-                            load_tab_into_editor(doc.id);
-                        } else {
-                            editor_text.set(String::new());
-                            active_id.set(None);
-                        }
-                        persist();
-                        publish_open_stamps(&tabs());
-                    }
+                    begin_close_ids(tabs().ids_to_close_all(), force);
                 });
             }
             Command::CloseOthers { id, force } => {
@@ -505,16 +572,7 @@ pub fn App() -> Element {
                     } else {
                         flush_editor_to_tab();
                     }
-                    if close_many_now(tabs().ids_to_close_others(id), force, tabs, pending, dialog, config().language) {
-                        if let Some(doc) = tabs().active_doc() {
-                            load_tab_into_editor(doc.id);
-                        } else {
-                            editor_text.set(String::new());
-                            active_id.set(None);
-                        }
-                        persist();
-                        publish_open_stamps(&tabs());
-                    }
+                    begin_close_ids(tabs().ids_to_close_others(id), force);
                 });
             }
             Command::CloseLeft { id, force } => {
@@ -525,16 +583,7 @@ pub fn App() -> Element {
                     } else {
                         flush_editor_to_tab();
                     }
-                    if close_many_now(tabs().ids_to_close_left(id), force, tabs, pending, dialog, config().language) {
-                        if let Some(doc) = tabs().active_doc() {
-                            load_tab_into_editor(doc.id);
-                        } else {
-                            editor_text.set(String::new());
-                            active_id.set(None);
-                        }
-                        persist();
-                        publish_open_stamps(&tabs());
-                    }
+                    begin_close_ids(tabs().ids_to_close_left(id), force);
                 });
             }
             Command::CloseRight { id, force } => {
@@ -545,16 +594,7 @@ pub fn App() -> Element {
                     } else {
                         flush_editor_to_tab();
                     }
-                    if close_many_now(tabs().ids_to_close_right(id), force, tabs, pending, dialog, config().language) {
-                        if let Some(doc) = tabs().active_doc() {
-                            load_tab_into_editor(doc.id);
-                        } else {
-                            editor_text.set(String::new());
-                            active_id.set(None);
-                        }
-                        persist();
-                        publish_open_stamps(&tabs());
-                    }
+                    begin_close_ids(tabs().ids_to_close_right(id), force);
                 });
             }
             Command::ActivateTab(id) => {
@@ -899,6 +939,11 @@ pub fn App() -> Element {
             Command::ShowShortcuts => dialog.set(Some(Dialog::Shortcuts)),
             Command::ShowInfo => dialog.set(Some(Dialog::Info)),
             Command::Quit => {
+                if matches!(pending(), Some(PendingKind::Quit(_))) {
+                    dioxus::desktop::window().set_visible(true);
+                    dioxus::desktop::window().set_focus();
+                    return;
+                }
                 let view = workspace().view_mode;
                 spawn(async move {
                     if view == ViewMode::Wysiwyg {
@@ -906,15 +951,7 @@ pub fn App() -> Element {
                     } else {
                         flush_editor_to_tab();
                     }
-                    if tabs().docs.iter().any(|d| d.is_dirty()) {
-                        pending.set(Some(PendingKind::Quit));
-                        dialog.set(Some(Dialog::Unsaved {
-                            message: t(config().language, "dlg.save_body").to_string(),
-                        }));
-                    } else {
-                        persist();
-                        std::process::exit(0);
-                    }
+                    begin_quit();
                 });
             }
         }
@@ -922,6 +959,23 @@ pub fn App() -> Element {
     };
 
     let mut on_cmd = move |c: Command| dispatch(c);
+
+    use_wry_event_handler(move |event, _| {
+        if let TaoEvent::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            on_cmd(Command::Quit);
+            spawn(async move {
+                let mut eval = document::eval("setTimeout(() => dioxus.send(true), 0);");
+                let _ = eval.recv::<bool>().await;
+                let w = dioxus::desktop::window();
+                w.set_visible(true);
+                w.set_focus();
+            });
+        }
+    });
 
     let lang = config().language;
     let theme = config().theme;
@@ -1222,20 +1276,20 @@ pub fn App() -> Element {
                                     }
                                 },
                                 on_input: move |_| {
-                                    if ignore_wysiwyg() {
+                                    if ignore_wysiwyg() || applying_hist() {
                                         return;
                                     }
                                     wysiwyg_dirty.set(true);
                                     let seed_gen = wysiwyg_gen();
                                     spawn(async move {
-                                        if ignore_wysiwyg() || wysiwyg_gen() != seed_gen {
+                                        if ignore_wysiwyg() || applying_hist() || wysiwyg_gen() != seed_gen {
                                             return;
                                         }
                                         if let Some(html) = ui::editor::wysiwyg_html().await {
                                             if html.is_empty() {
                                                 return;
                                             }
-                                            if ignore_wysiwyg() || wysiwyg_gen() != seed_gen {
+                                            if ignore_wysiwyg() || applying_hist() || wysiwyg_gen() != seed_gen {
                                                 return;
                                             }
                                             let md = html_to_markdown(&html);
@@ -1272,36 +1326,17 @@ pub fn App() -> Element {
                 lang,
                 on_cmd,
                 on_save: move |_| {
-                    do_save(false, true);
+                    let id = match pending() {
+                        Some(PendingKind::Close(q) | PendingKind::Quit(q)) => q.first().copied(),
+                        None => None,
+                    };
+                    if let Some(id) = id {
+                        do_save(id, false, true);
+                    }
                 },
                 on_discard: move |_| {
-                    dialog.set(None);
-                    if let Some(p) = pending.take() {
-                        match p {
-                            PendingKind::Close(id) => {
-                                tabs.with_mut(|t| {
-                                    if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
-                                        d.content.clone_from(&d.saved_content);
-                                    }
-                                });
-                                on_cmd(Command::CloseTab { id, force: true });
-                            }
-                            PendingKind::CloseMany(ids) => {
-                                tabs.write().close_ids(&ids);
-                                if let Some(doc) = tabs().active_doc() {
-                                    load_tab_into_editor(doc.id);
-                                } else {
-                                    editor_text.set(String::new());
-                                    active_id.set(None);
-                                }
-                                persist();
-                            }
-                            PendingKind::Quit => {
-                                persist();
-                                std::process::exit(0);
-                            }
-                        }
-                    }
+                    let is_quit = matches!(pending(), Some(PendingKind::Quit(_)));
+                    advance_pending(!is_quit);
                 },
                 on_cancel: move |_| { dialog.set(None); pending.set(None); },
                 on_close: move |_| { dialog.set(None); pending.set(None); },
@@ -1604,32 +1639,6 @@ fn html_escape_lite(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn close_many_now(
-    ids: Vec<TabId>,
-    force: bool,
-    mut tabs: Signal<TabSet>,
-    mut pending: Signal<Option<PendingKind>>,
-    mut dialog: Signal<Option<Dialog>>,
-    lang: Lang,
-) -> bool {
-    if ids.is_empty() {
-        return false;
-    }
-    let dirty = tabs()
-        .docs
-        .iter()
-        .any(|d| ids.contains(&d.id) && d.is_dirty());
-    if dirty && !force {
-        pending.set(Some(PendingKind::CloseMany(ids)));
-        dialog.set(Some(Dialog::Unsaved {
-            message: t(lang, "dlg.save_body").to_string(),
-        }));
-        return false;
-    }
-    tabs.write().close_ids(&ids);
-    true
-}
-
 fn preview_html(tabs: &TabSet, text: &str, workspace_root: Option<&Path>) -> String {
     let base = tabs
         .active_doc()
@@ -1646,7 +1655,7 @@ fn apply_history_restore(
     mut applying_hist: Signal<bool>,
     mut editor_text: Signal<String>,
     mut wysiwyg_seed: Signal<String>,
-    mut wysiwyg_gen: Signal<u32>,
+    _wysiwyg_gen: Signal<u32>,
     mut wysiwyg_dirty: Signal<bool>,
     mut ignore_wysiwyg: Signal<bool>,
 ) {
@@ -1655,12 +1664,11 @@ fn apply_history_restore(
     if view == ViewMode::Wysiwyg {
         ignore_wysiwyg.set(true);
         let html = preview_html(tabs, &text, workspace_root);
-        wysiwyg_seed.set(html);
-        wysiwyg_gen.set(wysiwyg_gen() + 1);
+        wysiwyg_seed.set(html.clone());
         wysiwyg_dirty.set(false);
         spawn(async move {
-            let mut eval = document::eval("setTimeout(() => dioxus.send(true), 80);");
-            let _ = eval.recv::<bool>().await;
+            ui::editor::set_wysiwyg_html(&html).await;
+            applying_hist.set(false);
             ignore_wysiwyg.set(false);
         });
         return;
@@ -1674,6 +1682,7 @@ fn apply_history_restore(
             &text, from, to, snap.scroll_top, snap.scroll_left,
         )
         .await;
+        applying_hist.set(false);
     });
 }
 
