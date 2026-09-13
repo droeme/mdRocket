@@ -16,7 +16,7 @@ mod watch;
 
 use crate::markdown::render::url_to_path;
 use dioxus::desktop::tao::dpi::{LogicalSize, PhysicalPosition};
-use dioxus::desktop::tao::window::Icon;
+use dioxus::desktop::tao::window::{Icon, Theme};
 use dioxus::desktop::{Config, WindowBuilder, WindowCloseBehaviour};
 use std::borrow::Cow;
 use std::fs as stdfs;
@@ -60,6 +60,12 @@ fn main() {
     crate::fs::assoc::register_file_icons_async();
     let css = include_str!("../assets/main.css");
     let saved = config::load();
+    let dark = saved.theme != crate::config::Theme::Light;
+    let (bg, hex) = if dark {
+        ((0x1e_u8, 0x1e, 0x1e, 255), "#1e1e1e")
+    } else {
+        ((0xff, 0xff, 0xff, 255), "#ffffff")
+    };
     let w = saved.window_w.clamp(900.0, 4000.0);
     let h = saved.window_h.clamp(600.0, 3000.0);
     let mut builder = WindowBuilder::new()
@@ -67,6 +73,7 @@ fn main() {
         .with_inner_size(LogicalSize::new(w, h))
         .with_min_inner_size(LogicalSize::new(900.0, 600.0))
         .with_window_icon(window_icon())
+        .with_theme(Some(if dark { Theme::Dark } else { Theme::Light }))
         .with_maximized(saved.window_maximized);
     if let (Some(x), Some(y)) = (saved.window_x, saved.window_y) {
         if x > -2000 && y > -2000 && x < 8000 && y < 5000 {
@@ -76,7 +83,10 @@ fn main() {
     let cfg = Config::new()
         .with_menu(None)
         .with_close_behaviour(WindowCloseBehaviour::WindowHides)
-        .with_custom_head(format!("<style>{css}</style>"))
+        .with_background_color(bg)
+        .with_custom_head(format!(
+            "<style>html,body,#main,#dioxus-root{{background:{hex}!important;margin:0;height:100%;}}</style><style>{css}</style>"
+        ))
         .with_window(builder)
         .with_custom_protocol("mdasset", |_webview_id, request| serve_mdasset(request));
 
