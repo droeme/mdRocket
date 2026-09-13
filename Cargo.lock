@@ -2878,7 +2878,7 @@ checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
 
 [[package]]
 name = "markdown-rocket"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2888,6 +2888,7 @@ dependencies = [
  "directories",
  "htmd",
  "ignore",
+ "image",
  "mime_guess",
  "open",
  "pulldown-cmark",
@@ -2897,6 +2898,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
  "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
