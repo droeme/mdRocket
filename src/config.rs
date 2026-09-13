@@ -47,6 +47,10 @@ pub struct AppConfig {
     pub window_h: f64,
     #[serde(default)]
     pub window_maximized: bool,
+    #[serde(default)]
+    pub content_width_limit: bool,
+    #[serde(default = "default_content_width")]
+    pub content_width_px: u32,
 }
 
 fn default_window_w() -> f64 {
@@ -54,6 +58,9 @@ fn default_window_w() -> f64 {
 }
 fn default_window_h() -> f64 {
     800.0
+}
+fn default_content_width() -> u32 {
+    1180
 }
 
 impl Default for AppConfig {
@@ -73,6 +80,8 @@ impl Default for AppConfig {
             window_w: default_window_w(),
             window_h: default_window_h(),
             window_maximized: false,
+            content_width_limit: false,
+            content_width_px: default_content_width(),
         }
     }
 }

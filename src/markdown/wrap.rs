@@ -427,6 +427,18 @@ pub fn byte_to_utf16(s: &str, byte: usize) -> usize {
     s[..byte].chars().map(|c| c.len_utf16()).sum()
 }
 
+pub fn first_diff_byte(a: &str, b: &str) -> usize {
+    let max = a.len().min(b.len());
+    let mut i = 0usize;
+    while i < max && a.as_bytes()[i] == b.as_bytes()[i] {
+        i += 1;
+    }
+    while i > 0 && !a.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 pub fn line_col_at(text: &str, byte: usize) -> (usize, usize) {
     let byte = byte.min(text.len());
     let prefix = &text[..byte];
@@ -564,6 +576,12 @@ mod tests {
         assert_eq!(r.text, "ab\nab\ncd");
         let r = duplicate_range("hello", 0, 5);
         assert_eq!(r.text, "hellohello");
+    }
+
+    #[test]
+    fn first_diff_byte_finds_edit() {
+        assert_eq!(first_diff_byte("hello", "hallo"), 1);
+        assert_eq!(first_diff_byte("abc", "abc"), 3);
     }
 
     #[test]

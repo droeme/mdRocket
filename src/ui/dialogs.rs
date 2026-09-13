@@ -1,5 +1,5 @@
 use crate::commands::Command;
-use crate::i18n::{t, Lang};
+use crate::i18n::{accel, t, Lang};
 use crate::version;
 use dioxus::prelude::*;
 
@@ -15,6 +15,8 @@ pub enum Dialog {
     ExternalChange { id: crate::state::document::TabId, path: std::path::PathBuf },
     FileGone { id: crate::state::document::TabId, path: std::path::PathBuf },
     Notice { title: String, body: String },
+    RenameFs { path: std::path::PathBuf },
+    ContentWidth { limit: bool, px: u32 },
 }
 
 #[component]
@@ -34,6 +36,8 @@ pub fn DialogHost(
     on_keep_external: EventHandler<crate::state::document::TabId>,
     on_keep_gone: EventHandler<crate::state::document::TabId>,
     on_close_gone: EventHandler<crate::state::document::TabId>,
+    on_rename_fs: EventHandler<(std::path::PathBuf, String)>,
+    on_content_width: EventHandler<(bool, u32)>,
 ) -> Element {
     let Some(dlg) = dialog else {
         return rsx! {};
@@ -132,6 +136,29 @@ pub fn DialogHost(
                                 button { onclick: move |_| on_keep_external.call(id), "{t(lang, \"dlg.reload_no\")}" }
                                 button { class: "primary", onclick: move |_| on_reload_external.call(id), "{t(lang, \"dlg.reload_yes\")}" }
                             }
+                        }
+                    }
+                },
+                Dialog::RenameFs { path } => {
+                    let current = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    rsx! {
+                        NamePrompt {
+                            lang,
+                            title: t(lang, "dlg.rename_title").to_string(),
+                            value: current,
+                            on_cancel: move |_| on_close.call(()),
+                            on_ok: move |name: String| on_rename_fs.call((path.clone(), name)),
+                        }
+                    }
+                },
+                Dialog::ContentWidth { limit, px } => {
+                    rsx! {
+                        WidthPrompt {
+                            lang,
+                            limit,
+                            px,
+                            on_cancel: move |_| on_close.call(()),
+                            on_ok: move |pair| on_content_width.call(pair),
                         }
                     }
                 },
@@ -391,19 +418,105 @@ fn ShortcutsTable(lang: Lang) -> Element {
         ("fmt.quote", "Ctrl+Q"),
         ("fmt.codeblock", "Ctrl+K"),
         ("fmt.h1", "Ctrl+1 … 6"),
-        ("fmt.ul", "Ctrl+U"),
+        ("fmt.ul", "Ctrl+Shift+L"),
         ("fmt.ol", "Ctrl+Shift+0"),
         ("cmd.save", "Ctrl+S"),
         ("cmd.find", "Ctrl+F"),
-        ("fmt.code", "Ctrl+D / Ctrl+↑↓"),
+        ("cmd.undo", "Ctrl+Z"),
+        ("cmd.redo", "Ctrl+Y"),
         ("view.split", "Ctrl+Shift+V"),
         ("view.wysiwyg", "Ctrl+Shift+W"),
         ("cmd.export_pdf", "Ctrl+E"),
     ];
     rsx! {
         table { class: "shortcut-table",
-            for (key, accel) in rows {
-                tr { td { "{t(lang, key)}" } td { "{accel}" } }
+            for (key, keys) in rows {
+                tr { td { "{t(lang, key)}" } td { "{accel(lang, keys)}" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn NamePrompt(
+    lang: Lang,
+    title: String,
+    value: String,
+    on_cancel: EventHandler<()>,
+    on_ok: EventHandler<String>,
+) -> Element {
+    let mut name = use_signal(|| value);
+    rsx! {
+        div {
+            class: "modal",
+            onclick: move |e| e.stop_propagation(),
+            onkeydown: move |e| {
+                if e.key() == Key::Escape { on_cancel.call(()); }
+                if e.key() == Key::Enter { on_ok.call(name()); }
+            },
+            h2 { "{title}" }
+            label { class: "field",
+                span { "{t(lang, \"dlg.file_name\")}" }
+                input {
+                    r#type: "text",
+                    value: "{name}",
+                    oninput: move |e| name.set(e.value()),
+                    autofocus: true,
+                }
+            }
+            div { class: "modal-actions",
+                button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
+                button { class: "primary", onclick: move |_| on_ok.call(name()), "{t(lang, \"dlg.insert\")}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn WidthPrompt(
+    lang: Lang,
+    limit: bool,
+    px: u32,
+    on_cancel: EventHandler<()>,
+    on_ok: EventHandler<(bool, u32)>,
+) -> Element {
+    let mut limited = use_signal(|| limit);
+    let mut width = use_signal(|| px.to_string());
+    rsx! {
+        div {
+            class: "modal",
+            onclick: move |e| e.stop_propagation(),
+            onkeydown: move |e| {
+                if e.key() == Key::Escape { on_cancel.call(()); }
+            },
+            h2 { "{t(lang, \"view.content_width\")}" }
+            label { class: "field",
+                span { "{t(lang, \"view.content_width_limit\")}" }
+                input {
+                    r#type: "checkbox",
+                    checked: limited(),
+                    onchange: move |_| limited.set(!limited()),
+                }
+            }
+            label { class: "field",
+                span { "{t(lang, \"view.content_width_px\")}" }
+                input {
+                    r#type: "text",
+                    value: "{width}",
+                    disabled: !limited(),
+                    oninput: move |e| width.set(e.value()),
+                }
+            }
+            div { class: "modal-actions",
+                button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
+                button {
+                    class: "primary",
+                    onclick: move |_| {
+                        let n = width().parse::<u32>().unwrap_or(px).clamp(400, 4000);
+                        on_ok.call((limited(), n));
+                    },
+                    "{t(lang, \"dlg.close\")}"
+                }
             }
         }
     }

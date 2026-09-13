@@ -17,6 +17,7 @@ pub fn SourceEditor(
     theme: Theme,
     lang: Lang,
     highlight: String,
+    readonly: bool,
     on_cursor: EventHandler<(usize, usize, usize)>,
 ) -> Element {
     let _ = (theme, lang);
@@ -49,6 +50,7 @@ pub fn SourceEditor(
                     id: "source-input",
                     class: "source-input",
                     spellcheck: "false",
+                    readonly: readonly,
                     onmounted: move |_| {
                         let initial = value();
                         spawn(async move {
@@ -473,6 +475,195 @@ pub async fn set_wysiwyg_html(html: &str) {
     );
     let _ = eval.send(html);
     let _ = eval.recv::<bool>().await;
+}
+
+pub async fn set_wysiwyg_caret_offset(offset: usize) {
+    let mut eval = document::eval(
+        r#"
+        const off = await dioxus.recv();
+        const root = document.querySelector('.wysiwyg-pane .md-body');
+        if (!root) { dioxus.send(false); return; }
+        try { root.focus({ preventScroll: true }); } catch (e) { try { root.focus(); } catch (e2) {} }
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+        let remain = Math.max(0, off);
+        let node = null;
+        while (walker.nextNode()) {
+            const n = walker.currentNode;
+            const len = (n.nodeValue || "").length;
+            if (remain <= len) { node = n; break; }
+            remain -= len;
+        }
+        const sel = window.getSelection();
+        if (sel && node) {
+            const range = document.createRange();
+            range.setStart(node, Math.min(remain, (node.nodeValue || "").length));
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+        }
+        dioxus.send(true);
+        "#,
+    );
+    let _ = eval.send(offset as i64);
+    let _ = eval.recv::<bool>().await;
+}
+
+pub async fn clipboard_exec(cmd: &str) {
+    let eval = document::eval(
+        r#"
+        const cmd = await dioxus.recv();
+        const wys = document.querySelector('.wysiwyg-pane .md-body');
+        const ta = document.getElementById('source-input');
+        if (wys && wys.offsetParent !== null) {
+            try { wys.focus(); } catch (e) {}
+        } else if (ta) {
+            try { ta.focus(); } catch (e) {}
+        }
+        try { document.execCommand(cmd, false, null); } catch (e) {}
+        dioxus.send(true);
+        "#,
+    );
+    let _ = eval.send(cmd);
+}
+
+pub async fn tab_in_wysiwyg_table(shift: bool) -> bool {
+    let mut eval = document::eval(
+        r#"
+        const shift = await dioxus.recv();
+        const sel = window.getSelection();
+        if (!sel || !sel.anchorNode) { dioxus.send(false); return; }
+        const start = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+        if (!start || !start.closest) { dioxus.send(false); return; }
+        const cell = start.closest('td, th');
+        const table = cell && cell.closest('table');
+        const root = document.querySelector('.wysiwyg-pane .md-body');
+        if (!cell || !table || !root || !root.contains(table)) { dioxus.send(false); return; }
+        const cells = Array.from(table.querySelectorAll('th, td'));
+        const i = cells.indexOf(cell);
+        if (i < 0) { dioxus.send(false); return; }
+        const next = shift ? cells[i - 1] : cells[i + 1];
+        if (!next) { dioxus.send(true); return; }
+        const range = document.createRange();
+        range.selectNodeContents(next);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        try { next.focus(); } catch (e) {}
+        dioxus.send(true);
+        "#,
+    );
+    let _ = eval.send(shift);
+    eval.recv::<bool>().await.ok().unwrap_or(false)
+}
+
+pub async fn update_drop_caret(x: f64, y: f64) {
+    let eval = document::eval(
+        r#"
+        const p = await dioxus.recv();
+        let mark = document.getElementById('drop-caret');
+        if (!mark) {
+            mark = document.createElement('div');
+            mark.id = 'drop-caret';
+            document.body.appendChild(mark);
+        }
+        const wys = document.querySelector('.wysiwyg-pane .md-body');
+        const ta = document.getElementById('source-input');
+        if (wys && wys.offsetParent !== null) {
+            const range = document.caretRangeFromPoint
+                ? document.caretRangeFromPoint(p.x, p.y)
+                : (document.caretPositionFromPoint
+                    ? (() => { const c = document.caretPositionFromPoint(p.x, p.y); if (!c) return null; const r = document.createRange(); r.setStart(c.offsetNode, c.offset); r.collapse(true); return r; })()
+                    : null);
+            if (range && wys.contains(range.startContainer)) {
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                const rect = range.getBoundingClientRect();
+                mark.style.display = 'block';
+                mark.style.left = (rect.left || p.x) + 'px';
+                mark.style.top = (rect.top || p.y) + 'px';
+                mark.style.height = (rect.height || 18) + 'px';
+                window.__dropWys = true;
+                dioxus.send(true);
+                return;
+            }
+        }
+        if (ta && ta.offsetParent !== null) {
+            const rect = ta.getBoundingClientRect();
+            const style = getComputedStyle(ta);
+            const lh = parseFloat(style.lineHeight) || 21;
+            const padT = parseFloat(style.paddingTop) || 0;
+            const padL = parseFloat(style.paddingLeft) || 0;
+            const y = p.y - rect.top + ta.scrollTop - padT;
+            const x = p.x - rect.left + ta.scrollLeft - padL;
+            const lines = ta.value.split('\n');
+            let line = Math.max(0, Math.min(lines.length - 1, Math.floor(y / lh)));
+            const canvas = window.__dropCanvas || (window.__dropCanvas = document.createElement('canvas'));
+            const ctx = canvas.getContext('2d');
+            ctx.font = style.font;
+            const row = lines[line] || '';
+            let col = row.length;
+            for (let i = 0; i <= row.length; i++) {
+                if (ctx.measureText(row.slice(0, i)).width >= x) { col = i; break; }
+            }
+            let idx = 0;
+            for (let i = 0; i < line; i++) idx += lines[i].length + 1;
+            idx += col;
+            ta.focus();
+            ta.setSelectionRange(idx, idx);
+            const caretX = rect.left + padL + ctx.measureText(row.slice(0, col)).width - ta.scrollLeft;
+            const caretY = rect.top + padT + line * lh - ta.scrollTop;
+            mark.style.display = 'block';
+            mark.style.left = caretX + 'px';
+            mark.style.top = caretY + 'px';
+            mark.style.height = lh + 'px';
+            window.__dropWys = false;
+            window.__dropIdx = idx;
+        }
+        dioxus.send(true);
+        "#,
+    );
+    let _ = eval.send(serde_json::json!({ "x": x, "y": y }));
+}
+
+pub async fn hide_drop_caret() {
+    let _ = document::eval(
+        r#"
+        const mark = document.getElementById('drop-caret');
+        if (mark) mark.style.display = 'none';
+        "#,
+    );
+}
+
+pub async fn insert_at_drop_caret(text: &str) -> bool {
+    let mut eval = document::eval(
+        r#"
+        const text = await dioxus.recv();
+        const mark = document.getElementById('drop-caret');
+        if (mark) mark.style.display = 'none';
+        const wys = document.querySelector('.wysiwyg-pane .md-body');
+        if (window.__dropWys && wys && wys.offsetParent !== null) {
+            try { wys.focus(); } catch (e) {}
+            try { document.execCommand('insertText', false, text); } catch (e) {}
+            dioxus.send(true);
+            return;
+        }
+        const ta = document.getElementById('source-input');
+        if (ta) {
+            const idx = (window.__dropIdx != null) ? window.__dropIdx : ta.selectionStart;
+            const v = ta.value;
+            ta.value = v.slice(0, idx) + text + v.slice(ta.selectionEnd != null ? ta.selectionEnd : idx);
+            const n = idx + text.length;
+            ta.setSelectionRange(n, n);
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            dioxus.send(true);
+            return;
+        }
+        dioxus.send(false);
+        "#,
+    );
+    let _ = eval.send(text);
+    eval.recv::<bool>().await.ok().unwrap_or(false)
 }
 
 #[allow(dead_code)]

@@ -147,7 +147,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   gap: 16px;
 }
 .menubar .dropdown .accel { color: var(--fg-muted); font-size: 12px; }
-.menubar .sep { height: 1px; background: var(--border); margin: 4px 0; }
+.menubar .sep, .tab-menu .sep { height: 1px; background: var(--border); margin: 4px 0; }
 
 .workspace {
   display: flex;
@@ -314,6 +314,10 @@ button:disabled { opacity: 0.45; cursor: default; }
   display: grid;
   place-items: center;
 }
+.toolbar.readonly .group:not(.view-tools) button {
+  opacity: 0.4;
+  pointer-events: none;
+}
 .toolbar button.wide { width: auto; padding: 0 10px; }
 .toolbar button.active {
   background: var(--bg-selected);
@@ -330,20 +334,25 @@ button:disabled { opacity: 0.45; cursor: default; }
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   padding: 8px;
-  min-width: 168px;
+  width: max-content;
+  box-sizing: border-box;
 }
 .table-picker-grid {
   display: grid;
-  grid-template-columns: repeat(8, 16px);
-  gap: 3px;
+  grid-template-columns: repeat(8, 14px);
+  gap: 4px;
+  width: max-content;
 }
+.toolbar .table-picker-cell,
 .table-picker-cell {
-  width: 16px;
-  height: 16px;
-  padding: 0;
+  width: 14px !important;
+  height: 14px !important;
+  min-width: 14px;
+  padding: 0 !important;
   border: 1px solid var(--border);
   border-radius: 2px;
   background: var(--bg);
+  box-sizing: border-box;
 }
 .table-picker-cell.on {
   background: var(--accent);
@@ -460,19 +469,19 @@ button:disabled { opacity: 0.45; cursor: default; }
 .preview-pane { background: var(--bg-preview); flex: 1; }
 .split.wysiwyg-only .wysiwyg-pane { flex: 1; }
 .split.wysiwyg-only {
-  justify-content: center;
+  justify-content: stretch;
   background: var(--bg-preview);
 }
 .split.wysiwyg-only .wysiwyg-pane {
-  display: flex;
-  justify-content: center;
+  display: block;
   overflow: auto;
+  width: 100%;
 }
 .split.wysiwyg-only .md-body {
-  width: min(1180px, 100%);
-  max-width: 1180px;
-  margin: 0;
-  padding: 48px 40px 40vh;
+  width: 100%;
+  max-width: var(--content-max, none);
+  margin: 0 auto;
+  padding: 48px 40px;
   text-align: left;
   outline: none;
   min-height: 100%;
@@ -490,7 +499,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   flex-shrink: 0;
   overflow: hidden;
   text-align: right;
-  padding: 12px 8px 40vh 4px;
+  padding: 12px 8px 12px 4px;
   color: var(--fg-muted);
   font-family: var(--font-mono);
   font-size: 14px;
@@ -510,7 +519,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   position: absolute;
   inset: 0;
   margin: 0;
-  padding: 12px 16px 40vh;
+  padding: 12px 16px;
   overflow: hidden;
   pointer-events: none;
   font-family: var(--font-mono);
@@ -541,7 +550,7 @@ mark.search-hl {
   resize: none;
   border: none;
   outline: none;
-  padding: 12px 16px 40vh;
+  padding: 12px 16px;
   background: transparent;
   color: var(--fg);
   caret-color: var(--caret);
@@ -554,12 +563,20 @@ mark.search-hl {
 }
 
 .md-body {
-  padding: 24px 32px 40vh;
-  max-width: 860px;
+  padding: 24px 32px;
+  max-width: var(--content-max, none);
+  width: 100%;
+  box-sizing: border-box;
   line-height: 1.6;
   font-size: 15px;
 }
-.md-body h1, .md-body h2, .md-body h3 { color: var(--fg-strong); }
+.preview-pane .md-body {
+  max-width: var(--content-max, none);
+}
+.md-body h1, .md-body h2, .md-body h3,
+.md-body h4, .md-body h5, .md-body h6 {
+  color: #7ec8e8;
+}
 .md-body a { color: var(--accent); }
 .md-body code {
   font-family: var(--font-mono);
@@ -759,10 +776,40 @@ mark.search-hl {
 .empty-editor {
   flex: 1;
   min-height: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
   padding: 32px;
   color: var(--fg-muted);
   font-size: 14px;
   text-align: center;
+}
+.empty-actions { display: flex; gap: 12px; }
+.empty-actions button {
+  padding: 8px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  font-size: 13px;
+}
+.empty-actions button.primary {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+.tab .lock { margin-right: 4px; font-size: 11px; opacity: 0.85; }
+.dropdown button:disabled { opacity: 0.4; cursor: default; }
+.dropdown button.checked { font-weight: 600; }
+#drop-caret {
+  position: fixed;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 400;
+  display: none;
+}
+.app-root.readonly .source-input,
+.app-root.readonly .wysiwyg-pane .md-body {
+  caret-color: transparent;
 }

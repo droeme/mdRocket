@@ -19,6 +19,22 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     dunce_like(path)
 }
 
+/// Path for display / window title: no `\\?\` prefix.
+pub fn display_path(path: &Path) -> String {
+    dunce_like(path).to_string_lossy().into_owned()
+}
+
+pub fn unique_in_dir(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let ext = ext.trim_start_matches('.');
+    let mut p = dir.join(format!("{stem}.{ext}"));
+    let mut n = 2u32;
+    while p.exists() {
+        p = dir.join(format!("{stem} {n}.{ext}"));
+        n += 1;
+    }
+    p
+}
+
 pub fn file_stamp(path: &Path) -> Option<(u64, u64)> {
     let meta = fs::metadata(path).ok()?;
     let mtime = meta
@@ -178,7 +194,22 @@ pub fn markdown_rel_path(file: &Path, from_dir: Option<&Path>) -> String {
 }
 
 fn dunce_like(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    strip_extended_prefix(&c)
+}
+
+fn strip_extended_prefix(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p.to_path_buf()
 }
 
 fn relative_from(from_dir: &Path, file: &Path) -> String {
@@ -249,6 +280,14 @@ mod tests {
         #[cfg(windows)]
         assert!(paths_eq(a, b));
         let _ = (a, b);
+    }
+
+    #[test]
+    fn strips_verbatim_prefix() {
+        let p = Path::new(r"\\?\C:\Notes\a.md");
+        assert_eq!(strip_extended_prefix(p).to_string_lossy(), r"C:\Notes\a.md");
+        let unc = Path::new(r"\\?\UNC\server\share\a.md");
+        assert_eq!(strip_extended_prefix(unc).to_string_lossy(), r"\\server\share\a.md");
     }
 }
 

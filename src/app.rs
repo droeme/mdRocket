@@ -25,6 +25,8 @@ enum PendingKind {
     Close(Vec<TabId>),
     /// Dirty tabs to prompt, front is current. Tabs stay open until the last answer, then exit.
     Quit(Vec<TabId>),
+    /// Untitled (or remaining) dirty tabs to save, without closing.
+    SaveAll(Vec<TabId>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -102,6 +104,7 @@ pub fn App() -> Element {
         crate::watch::set_root(workspace.read().root.clone());
         publish_open_stamps(&tabs());
         dioxus::desktop::window().set_close_behavior(WindowCloseBehaviour::WindowHides);
+        crate::fs::assoc::register_file_icons();
         #[cfg(windows)]
         {
             use dioxus::desktop::tao::platform::windows::WindowExtWindows;
@@ -281,9 +284,10 @@ pub fn App() -> Element {
             dialog.set(None);
             return;
         };
-        let (id, is_quit) = match &mut kind {
-            PendingKind::Close(q) => (q.first().copied(), false),
-            PendingKind::Quit(q) => (q.first().copied(), true),
+        let (id, is_quit, is_save_all) = match &mut kind {
+            PendingKind::Close(q) => (q.first().copied(), false, false),
+            PendingKind::Quit(q) => (q.first().copied(), true, false),
+            PendingKind::SaveAll(q) => (q.first().copied(), false, true),
         };
         let Some(id) = id else {
             dialog.set(None);
@@ -293,18 +297,18 @@ pub fn App() -> Element {
             return;
         };
         match &mut kind {
-            PendingKind::Close(q) | PendingKind::Quit(q) => {
+            PendingKind::Close(q) | PendingKind::Quit(q) | PendingKind::SaveAll(q) => {
                 q.remove(0);
             }
         }
-        if close_current && !is_quit {
+        if close_current && !is_quit && !is_save_all {
             tabs.write().close(id);
             sync_editor_after_tab_change();
             persist();
             publish_open_stamps(&tabs());
         }
         let rest = match &kind {
-            PendingKind::Close(q) | PendingKind::Quit(q) => q.clone(),
+            PendingKind::Close(q) | PendingKind::Quit(q) | PendingKind::SaveAll(q) => q.clone(),
         };
         if rest.is_empty() {
             dialog.set(None);
@@ -406,6 +410,34 @@ pub fn App() -> Element {
                 advance_pending(true);
             }
         });
+    };
+
+    let mut begin_save_all = move || {
+        let dirty: Vec<TabId> = tabs()
+            .docs
+            .iter()
+            .filter(|d| d.is_dirty())
+            .map(|d| d.id)
+            .collect();
+        let mut untitled = Vec::new();
+        for id in dirty {
+            let has_path = tabs()
+                .docs
+                .iter()
+                .find(|d| d.id == id)
+                .and_then(|d| d.path.as_ref())
+                .is_some();
+            if has_path {
+                do_save(id, false, false);
+            } else {
+                untitled.push(id);
+            }
+        }
+        if untitled.is_empty() {
+            return;
+        }
+        pending.set(Some(PendingKind::SaveAll(untitled.clone())));
+        show_unsaved(untitled[0]);
     };
 
     let mut open_path = move |path: PathBuf| {
@@ -532,6 +564,17 @@ pub fn App() -> Element {
                     if let Some(id) = tabs().active {
                         do_save(id, true, false);
                     }
+                });
+            }
+            Command::SaveAll => {
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                    } else {
+                        flush_editor_to_tab();
+                    }
+                    begin_save_all();
                 });
             }
             Command::CloseTab { id, force } => {
@@ -670,6 +713,9 @@ pub fn App() -> Element {
                 });
             }
             Command::Undo => {
+                if tabs().active_doc().is_some_and(|d| d.readonly) {
+                    return;
+                }
                 let text = tabs.with_mut(|t| {
                     let d = t.active_doc_mut()?;
                     if d.hist_idx <= 0 {
@@ -681,8 +727,10 @@ pub fn App() -> Element {
                     Some(text)
                 });
                 if let Some(text) = text {
+                    let prev = editor_text();
                     apply_history_restore(
                         text,
+                        prev,
                         workspace().view_mode,
                         &tabs(),
                         workspace().root.as_deref(),
@@ -696,6 +744,9 @@ pub fn App() -> Element {
                 }
             }
             Command::Redo => {
+                if tabs().active_doc().is_some_and(|d| d.readonly) {
+                    return;
+                }
                 let text = tabs.with_mut(|t| {
                     let d = t.active_doc_mut()?;
                     if (d.hist_idx + 1) >= d.history.len() as isize {
@@ -707,8 +758,10 @@ pub fn App() -> Element {
                     Some(text)
                 });
                 if let Some(text) = text {
+                    let prev = editor_text();
                     apply_history_restore(
                         text,
+                        prev,
                         workspace().view_mode,
                         &tabs(),
                         workspace().root.as_deref(),
@@ -723,6 +776,9 @@ pub fn App() -> Element {
             }
             Command::InsertTable { rows, cols } => {
                 if tabs().active.is_none() {
+                    return;
+                }
+                if tabs().active_doc().is_some_and(|d| d.readonly) {
                     return;
                 }
                 let view = workspace().view_mode;
@@ -764,6 +820,9 @@ pub fn App() -> Element {
             }
             Command::Format(action) => {
                 if tabs().active.is_none() {
+                    return;
+                }
+                if tabs().active_doc().is_some_and(|d| d.readonly) {
                     return;
                 }
                 let view = workspace().view_mode;
@@ -866,13 +925,11 @@ pub fn App() -> Element {
                 });
             }
             Command::FindInFile => {
-                if find_open() {
-                    find_open.set(false);
-                    search_hl.set(String::new());
-                } else {
-                    find_open.set(true);
-                    search_hl.set(find_query());
-                }
+                find_open.set(true);
+                search_hl.set(find_query());
+                spawn(async move {
+                    ui::editor::focus_find().await;
+                });
             }
             Command::FindReplaceInFile => {
                 find_open.set(true);
@@ -938,6 +995,87 @@ pub fn App() -> Element {
             }
             Command::ShowShortcuts => dialog.set(Some(Dialog::Shortcuts)),
             Command::ShowInfo => dialog.set(Some(Dialog::Info)),
+            Command::ShowContentWidth => {
+                dialog.set(Some(Dialog::ContentWidth {
+                    limit: config().content_width_limit,
+                    px: config().content_width_px,
+                }));
+            }
+            Command::ToggleReadOnly { id } => {
+                tabs.with_mut(|t| {
+                    if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                        d.readonly = !d.readonly;
+                    }
+                });
+                if active_id() == Some(id) {
+                    wysiwyg_gen.set(wysiwyg_gen() + 1);
+                }
+            }
+            Command::Cut | Command::Copy | Command::Paste | Command::SelectAll | Command::DeleteSelection => {
+                if matches!(cmd, Command::Cut | Command::Paste | Command::DeleteSelection)
+                    && tabs().active_doc().is_some_and(|d| d.readonly)
+                {
+                    return;
+                }
+                let name = match cmd {
+                    Command::Cut => "cut",
+                    Command::Copy => "copy",
+                    Command::Paste => "paste",
+                    Command::SelectAll => "selectAll",
+                    Command::DeleteSelection => "delete",
+                    _ => return,
+                };
+                spawn(async move {
+                    ui::editor::clipboard_exec(name).await;
+                });
+            }
+            Command::DeleteOutline { byte } => {
+                if tabs().active_doc().is_some_and(|d| d.readonly) {
+                    return;
+                }
+                let view = workspace().view_mode;
+                spawn(async move {
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                    } else {
+                        flush_editor_to_tab();
+                    }
+                    let text = editor_text();
+                    let next = crate::markdown::outline::delete_section(&text, byte);
+                    editor_text.set(next.clone());
+                    tabs.with_mut(|t| {
+                        if let Some(d) = t.active_doc_mut() {
+                            d.content.clone_from(&next);
+                            d.push_history(&next);
+                        }
+                    });
+                    if view == ViewMode::Wysiwyg {
+                        let html = preview_html(&tabs(), &next, workspace().root.as_deref());
+                        wysiwyg_seed.set(html.clone());
+                        wysiwyg_gen.set(wysiwyg_gen() + 1);
+                        spawn(async move {
+                            ui::editor::set_wysiwyg_html(&html).await;
+                        });
+                    } else {
+                        spawn(async move {
+                            ui::editor::force_source_text(&next).await;
+                        });
+                    }
+                });
+            }
+            Command::NewFs { dir, ext } => {
+                let stem = t(config().language, "untitled");
+                let path = fs::io::unique_in_dir(&dir, stem, ext);
+                if fs::io::write_text(&path, "").is_ok() {
+                    if let Some(root) = workspace().root.clone() {
+                        reload_project_tree(tree, &root);
+                    }
+                    open_path(path);
+                }
+            }
+            Command::RenameFs { path } => {
+                dialog.set(Some(Dialog::RenameFs { path }));
+            }
             Command::Quit => {
                 if matches!(pending(), Some(PendingKind::Quit(_))) {
                     dioxus::desktop::window().set_visible(true);
@@ -988,7 +1126,7 @@ pub fn App() -> Element {
     let win_title = match tset.active_doc() {
         Some(d) => {
             if let Some(p) = &d.path {
-                format!("{} - {}", crate::version::APP_NAME, p.display())
+                format!("{} - {}", crate::version::APP_NAME, fs::io::display_path(p))
             } else {
                 format!("{} - {}", crate::version::APP_NAME, d.title(t(lang, "untitled")))
             }
@@ -1005,21 +1143,41 @@ pub fn App() -> Element {
 
     let sidebar_w = w.sidebar_width.max(140.0);
     let split_pct = (w.split_ratio.clamp(0.2, 0.8) * 100.0).round();
+    let readonly = tset.active_doc().is_some_and(|d| d.readonly);
+    let can_undo = tset.active_doc().is_some_and(|d| d.hist_idx > 0);
+    let can_redo = tset.active_doc().is_some_and(|d| (d.hist_idx + 1) < d.history.len() as isize);
+    let content_max = if config().content_width_limit {
+        format!("{}px", config().content_width_px)
+    } else {
+        "none".into()
+    };
+    let root_class = if readonly {
+        format!("app-root {} readonly", theme.css_class())
+    } else {
+        format!("app-root {}", theme.css_class())
+    };
 
     rsx! {
         style { dangerous_inner_html: "{APP_CSS}" }
         div {
-            class: "app-root {theme.css_class()}",
+            class: "{root_class}",
             tabindex: "0",
-            style: "--sidebar-w: {sidebar_w}px; --split-pct: {split_pct}%",
+            style: "--sidebar-w: {sidebar_w}px; --split-pct: {split_pct}%; --content-max: {content_max}",
             onkeydown: move |e| {
                 if matches!(e.key(), Key::Escape) {
                     e.prevent_default();
-                    find_open.set(false);
-                    search_hl.set(String::new());
+                    if dialog().is_some() {
+                        dialog.set(None);
+                        pending.set(None);
+                        return;
+                    }
+                    if find_open() {
+                        find_open.set(false);
+                        search_hl.set(String::new());
+                    }
                     return;
                 }
-                handle_key(&e, on_cmd);
+                handle_key(&e, on_cmd, w.view_mode, readonly);
             },
             ondragover: move |e| e.prevent_default(),
             ondrop: move |e| {
@@ -1055,7 +1213,7 @@ pub fn App() -> Element {
                     DragMode::None => {}
                 }
             },
-            MenuBar { lang, on_cmd, open: menu_open }
+            MenuBar { lang, on_cmd, open: menu_open, can_undo, can_redo, readonly }
             div { class: "workspace",
                 ui::activity_bar::ActivityBar {
                     mode: w.sidebar_mode,
@@ -1124,7 +1282,7 @@ pub fn App() -> Element {
                     if tree_loading() {
                         div { class: "loading-overlay", "{t(lang, \"status.loading\")}" }
                     }
-                    ui::toolbar::Toolbar { lang, view: w.view_mode, find_open: find_open(), on_cmd, open: menu_open }
+                    ui::toolbar::Toolbar { lang, view: w.view_mode, find_open: find_open(), on_cmd, open: menu_open, readonly }
                     if find_open() {
                         FindBar {
                             lang,
@@ -1184,31 +1342,34 @@ pub fn App() -> Element {
                     }
                     ui::tabs::TabStrip { tabs: tset.clone(), lang, on_cmd }
                     if tset.docs.is_empty() {
-                    div { class: "empty-editor", "{t(lang, \"tabs.empty\")}" }
+                    div { class: "empty-editor",
+                        div { "{t(lang, \"tabs.empty\")}" }
+                        div { class: "empty-actions",
+                            button { class: "primary", onclick: move |_| on_cmd(Command::NewTab), "{t(lang, \"tabs.empty_new\")}" }
+                            button { onclick: move |_| on_cmd(Command::OpenFile), "{t(lang, \"tabs.empty_open\")}" }
+                        }
+                    }
                     } else {
                     div { class: "{split_class}",
                         if w.view_mode != ViewMode::Wysiwyg {
                             div {
                                 class: "source-pane",
                                 ondragenter: move |e| e.prevent_default(),
-                                ondragover: move |e| e.prevent_default(),
+                                ondragover: move |e| {
+                                    e.prevent_default();
+                                    e.stop_propagation();
+                                    let c = e.client_coordinates();
+                                    spawn(async move {
+                                        ui::editor::update_drop_caret(c.x, c.y).await;
+                                    });
+                                },
+                                ondragleave: move |_| {
+                                    spawn(async { ui::editor::hide_drop_caret().await; });
+                                },
                                 ondrop: move |e| {
                                     e.prevent_default();
-                                    let paths = ui::drop::dropped_paths(&e);
-                                    let (notes, other) = ui::drop::split_editable(paths);
-                                    for p in notes {
-                                        open_path(p);
-                                    }
-                                    if !other.is_empty() {
-                                        apply_path_insert(
-                                            other,
-                                            &mut editor_text,
-                                            &mut tabs,
-                                            &mut saved_snap,
-                                            &mut cursor,
-                                            workspace(),
-                                        );
-                                    }
+                                    e.stop_propagation();
+                                    handle_editor_drop(e, open_path, editor_text, tabs, cursor, readonly);
                                 },
                                 ui::editor::SourceEditor {
                                     key: "{active_id():?}-{load_gen()}",
@@ -1216,6 +1377,7 @@ pub fn App() -> Element {
                                     theme,
                                     lang,
                                     highlight: search_hl(),
+                                    readonly,
                                     on_cursor: move |(l, c, sel)| {
                                         cursor.set((l, c));
                                         selected_chars.set(sel);
@@ -1258,22 +1420,15 @@ pub fn App() -> Element {
                             ui::wysiwyg::WysiwygPane {
                                 key: "{wysiwyg_gen()}-{active_id():?}",
                                 html: wysiwyg_seed(),
+                                editable: !readonly,
+                                on_drag_over: move |e: DragEvent| {
+                                    let c = e.client_coordinates();
+                                    spawn(async move {
+                                        ui::editor::update_drop_caret(c.x, c.y).await;
+                                    });
+                                },
                                 on_drop_files: move |e: DragEvent| {
-                                    let paths = ui::drop::dropped_paths(&e);
-                                    let (notes, other) = ui::drop::split_editable(paths);
-                                    for p in notes {
-                                        open_path(p);
-                                    }
-                                    if !other.is_empty() {
-                                        apply_path_insert(
-                                            other,
-                                            &mut editor_text,
-                                            &mut tabs,
-                                            &mut saved_snap,
-                                            &mut cursor,
-                                            workspace(),
-                                        );
-                                    }
+                                    handle_editor_drop(e, open_path, editor_text, tabs, cursor, readonly);
                                 },
                                 on_input: move |_| {
                                     if ignore_wysiwyg() || applying_hist() {
@@ -1327,7 +1482,9 @@ pub fn App() -> Element {
                 on_cmd,
                 on_save: move |_| {
                     let id = match pending() {
-                        Some(PendingKind::Close(q) | PendingKind::Quit(q)) => q.first().copied(),
+                        Some(PendingKind::Close(q) | PendingKind::Quit(q) | PendingKind::SaveAll(q)) => {
+                            q.first().copied()
+                        }
                         None => None,
                     };
                     if let Some(id) = id {
@@ -1335,8 +1492,11 @@ pub fn App() -> Element {
                     }
                 },
                 on_discard: move |_| {
-                    let is_quit = matches!(pending(), Some(PendingKind::Quit(_)));
-                    advance_pending(!is_quit);
+                    let skip_close = matches!(
+                        pending(),
+                        Some(PendingKind::Quit(_) | PendingKind::SaveAll(_))
+                    );
+                    advance_pending(!skip_close);
                 },
                 on_cancel: move |_| { dialog.set(None); pending.set(None); },
                 on_close: move |_| { dialog.set(None); pending.set(None); },
@@ -1484,6 +1644,35 @@ pub fn App() -> Element {
                     persist();
                     publish_open_stamps(&tabs());
                 },
+                on_rename_fs: move |(path, name): (PathBuf, String)| {
+                    dialog.set(None);
+                    let name = name.trim();
+                    if name.is_empty() {
+                        return;
+                    }
+                    let dest = path.parent().unwrap_or(Path::new(".")).join(name);
+                    if std::fs::rename(&path, &dest).is_err() {
+                        return;
+                    }
+                    tabs.with_mut(|t| {
+                        if let Some(d) = t.docs.iter_mut().find(|d| {
+                            d.path.as_deref().is_some_and(|p| fs::io::paths_eq(p, &path))
+                        }) {
+                            d.path = Some(fs::io::normalize_path(&dest));
+                        }
+                    });
+                    if let Some(root) = workspace().root.clone() {
+                        reload_project_tree(tree, &root);
+                    }
+                    persist();
+                    publish_open_stamps(&tabs());
+                },
+                on_content_width: move |(limit, px): (bool, u32)| {
+                    dialog.set(None);
+                    config.write().content_width_limit = limit;
+                    config.write().content_width_px = px;
+                    persist();
+                },
             }
         }
     }
@@ -1588,6 +1777,48 @@ fn search_open_tabs(tabs: &TabSet, q: &str, case_s: bool) -> Vec<SearchHit> {
     hits
 }
 
+fn handle_editor_drop(
+    e: DragEvent,
+    mut open_path: impl FnMut(PathBuf) + 'static,
+    mut editor_text: Signal<String>,
+    mut tabs: Signal<TabSet>,
+    mut cursor: Signal<(usize, usize)>,
+    readonly: bool,
+) {
+    let paths = ui::drop::dropped_paths(&e);
+    let (notes, other) = ui::drop::split_editable(paths);
+    for p in notes {
+        open_path(p);
+    }
+    if other.is_empty() || readonly {
+        spawn(async { ui::editor::hide_drop_caret().await; });
+        return;
+    }
+    let block = other
+        .iter()
+        .map(|p| fs::io::display_path(p).replace('\\', "/"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    spawn(async move {
+        let inserted = ui::editor::insert_at_drop_caret(&block).await;
+        if !inserted {
+            return;
+        }
+        let snap = ui::editor::read_source_snapshot().await;
+        if !snap.text.is_empty() {
+            editor_text.set(snap.text.clone());
+            tabs.with_mut(|t| {
+                if let Some(d) = t.active_doc_mut() {
+                    d.content.clone_from(&snap.text);
+                    d.push_history(&snap.text);
+                }
+            });
+            let (l, c) = wrap::line_col_at(&snap.text, snap.from.min(snap.text.len()));
+            cursor.set((l, c));
+        }
+    });
+}
+
 fn apply_path_insert(
     paths: Vec<PathBuf>,
     editor_text: &mut Signal<String>,
@@ -1601,7 +1832,7 @@ fn apply_path_insert(
     }
     let block = paths
         .iter()
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map(|p| fs::io::display_path(p).replace('\\', "/"))
         .collect::<Vec<_>>()
         .join("\n");
     if workspace.view_mode == ViewMode::Wysiwyg {
@@ -1649,6 +1880,7 @@ fn preview_html(tabs: &TabSet, text: &str, workspace_root: Option<&Path>) -> Str
 
 fn apply_history_restore(
     text: String,
+    prev: String,
     view: ViewMode,
     tabs: &TabSet,
     workspace_root: Option<&Path>,
@@ -1660,14 +1892,17 @@ fn apply_history_restore(
     mut ignore_wysiwyg: Signal<bool>,
 ) {
     applying_hist.set(true);
+    let caret = wrap::first_diff_byte(&prev, &text);
     editor_text.set(text.clone());
     if view == ViewMode::Wysiwyg {
         ignore_wysiwyg.set(true);
         let html = preview_html(tabs, &text, workspace_root);
         wysiwyg_seed.set(html.clone());
         wysiwyg_dirty.set(false);
+        let char_off = text.get(..caret.min(text.len())).map(|s| s.chars().count()).unwrap_or(0);
         spawn(async move {
             ui::editor::set_wysiwyg_html(&html).await;
+            ui::editor::set_wysiwyg_caret_offset(char_off).await;
             applying_hist.set(false);
             ignore_wysiwyg.set(false);
         });
@@ -1675,11 +1910,9 @@ fn apply_history_restore(
     }
     spawn(async move {
         let snap = ui::editor::read_source_snapshot().await;
-        let utf16_len = byte_to_utf16(&text, text.len());
-        let from = snap.from.min(utf16_len);
-        let to = snap.to.min(utf16_len);
+        let utf = byte_to_utf16(&text, caret.min(text.len()));
         ui::editor::set_source_text_preserving_view(
-            &text, from, to, snap.scroll_top, snap.scroll_left,
+            &text, utf, utf, snap.scroll_top, snap.scroll_left,
         )
         .await;
         applying_hist.set(false);
@@ -1949,7 +2182,12 @@ fn export_current(tabs: &TabSet, text: &str, pdf: bool) {
     });
 }
 
-fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'static) {
+fn handle_key(
+    e: &KeyboardEvent,
+    mut on_cmd: impl FnMut(Command) + Copy + 'static,
+    view: ViewMode,
+    readonly: bool,
+) {
     let mods = e.modifiers();
     let ctrl = mods.ctrl() || mods.meta();
     if !ctrl {
@@ -1973,6 +2211,19 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
     let ch = match e.key() {
         Key::Tab => {
             e.prevent_default();
+            if view == ViewMode::Wysiwyg {
+                spawn(async move {
+                    if ui::editor::tab_in_wysiwyg_table(shift).await {
+                        return;
+                    }
+                    if shift {
+                        on_cmd(Command::PrevTab);
+                    } else {
+                        on_cmd(Command::NextTab);
+                    }
+                });
+                return;
+            }
             if shift {
                 on_cmd(Command::PrevTab);
             } else {
@@ -1997,6 +2248,7 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
         ("o", true, false) => Some(Command::OpenFolder),
         ("o", false, false) => Some(Command::OpenFile),
         ("s", true, false) => Some(Command::SaveAs),
+        ("s", false, true) => Some(Command::SaveAll),
         ("s", false, false) => Some(Command::Save),
         ("w", true, false) => Some(Command::SetViewMode(ViewMode::Wysiwyg)),
         ("v", true, false) => Some(Command::SetViewMode(ViewMode::Split)),
@@ -2061,19 +2313,50 @@ fn handle_key(e: &KeyboardEvent, mut on_cmd: impl FnMut(Command) + Copy + 'stati
             prefix: "~~",
             suffix: "~~",
         })),
+        ("x", false, false) => Some(Command::Cut),
+        ("c", false, false) => Some(Command::Copy),
+        ("v", false, false) => Some(Command::Paste),
+        ("a", false, false) => Some(Command::SelectAll),
         _ => None,
     };
     if let Some(cmd) = handled {
+        if readonly
+            && matches!(
+                cmd,
+                Command::Undo
+                    | Command::Redo
+                    | Command::Cut
+                    | Command::Paste
+                    | Command::DeleteSelection
+                    | Command::Duplicate
+                    | Command::Format(_)
+                    | Command::InsertTable { .. }
+            )
+        {
+            return;
+        }
         e.prevent_default();
         on_cmd(cmd);
     }
 }
 
 #[component]
-fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'static str>>) -> Element {
-    let item = move |label: &'static str, accel: &'static str, cmd: Command| {
+fn MenuBar(
+    lang: Lang,
+    on_cmd: EventHandler<Command>,
+    mut open: Signal<Option<&'static str>>,
+    can_undo: bool,
+    can_redo: bool,
+    readonly: bool,
+) -> Element {
+    let item = move |label: &'static str, keys: &'static str, cmd: Command| {
         rsx! {
-            MenuItem { lang, label, accel, cmd, open, on_cmd }
+            MenuItem { lang, label, accel: keys, cmd, open, on_cmd, disabled: false }
+        }
+    };
+    let item_off = move |label: &'static str, keys: &'static str, cmd: Command, on: bool| {
+        rsx! {
+            MenuItem { lang, label, accel: keys, cmd, open, on_cmd, disabled: !on }
         }
     };
     rsx! {
@@ -2087,6 +2370,7 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
                 div { class: "sep" }
                 {item("cmd.save", "Ctrl+S", Command::Save)}
                 {item("cmd.save_as", "Ctrl+Shift+S", Command::SaveAs)}
+                {item("cmd.save_all", "Ctrl+Alt+S", Command::SaveAll)}
                 div { class: "sep" }
                 {item("cmd.export_html", "", Command::ExportHtml)}
                 {item("cmd.export_pdf", "Ctrl+E", Command::ExportPdf)}
@@ -2097,6 +2381,15 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
                 {item("cmd.quit", "", Command::Quit)}
             }
             Menu { lang, id: "edit", title: "menu.edit", open,
+                {item_off("cmd.undo", "Ctrl+Z", Command::Undo, can_undo && !readonly)}
+                {item_off("cmd.redo", "Ctrl+Y", Command::Redo, can_redo && !readonly)}
+                div { class: "sep" }
+                {item_off("cmd.cut", "Ctrl+X", Command::Cut, !readonly)}
+                {item("cmd.copy", "Ctrl+C", Command::Copy)}
+                {item_off("cmd.paste", "Ctrl+V", Command::Paste, !readonly)}
+                {item_off("cmd.delete", "Del", Command::DeleteSelection, !readonly)}
+                {item("cmd.select_all", "Ctrl+A", Command::SelectAll)}
+                div { class: "sep" }
                 {item("cmd.find", "Ctrl+F", Command::FindInFile)}
                 {item("cmd.replace", "Ctrl+H", Command::FindReplaceInFile)}
                 {item("cmd.find_workspace", "Ctrl+Shift+F", Command::WorkspaceSearch)}
@@ -2134,6 +2427,7 @@ fn MenuBar(lang: Lang, on_cmd: EventHandler<Command>, mut open: Signal<Option<&'
                 {item("view.wysiwyg", "Ctrl+Shift+W", Command::SetViewMode(ViewMode::Wysiwyg))}
                 div { class: "sep" }
                 {item("view.sidebar", "Ctrl+\\", Command::ToggleSidebar)}
+                {item("view.content_width", "", Command::ShowContentWidth)}
             }
             Menu { lang, id: "help", title: "menu.help", open,
                 {item("dlg.shortcuts", "", Command::ShowShortcuts)}
@@ -2152,15 +2446,21 @@ fn MenuItem(
     cmd: Command,
     mut open: Signal<Option<&'static str>>,
     on_cmd: EventHandler<Command>,
+    disabled: bool,
 ) -> Element {
+    let shown = crate::i18n::accel(lang, accel);
     rsx! {
         button {
+            disabled,
             onclick: move |_| {
+                if disabled {
+                    return;
+                }
                 open.set(None);
                 on_cmd.call(cmd.clone());
             },
             span { "{t(lang, label)}" }
-            span { class: "accel", "{accel}" }
+            span { class: "accel", "{shown}" }
         }
     }
 }

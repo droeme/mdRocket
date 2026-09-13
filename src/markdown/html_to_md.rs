@@ -2,7 +2,8 @@ const U_OPEN: &str = "\u{E000}U\u{E001}";
 const U_CLOSE: &str = "\u{E000}/U\u{E001}";
 
 pub fn html_to_markdown(html: &str) -> String {
-    let protected = html
+    let with_tables = html_tables_to_gfm(html);
+    let protected = with_tables
         .replace("<u>", U_OPEN)
         .replace("</u>", U_CLOSE)
         .replace("<U>", U_OPEN)
@@ -12,6 +13,130 @@ pub fn html_to_markdown(html: &str) -> String {
         Err(_) => canonicalize(&protected),
     };
     md.replace(U_OPEN, "<u>").replace(U_CLOSE, "</u>")
+}
+
+fn html_tables_to_gfm(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("<table") {
+        let start = pos + rel;
+        out.push_str(&html[pos..start]);
+        let rest_l = &lower[start..];
+        let Some(end_rel) = rest_l.find("</table>") else {
+            out.push_str(&html[start..]);
+            return out;
+        };
+        let end = start + end_rel + "</table>".len();
+        out.push('\n');
+        out.push_str(&table_html_to_gfm(&html[start..end]));
+        out.push('\n');
+        pos = end;
+    }
+    out.push_str(&html[pos..]);
+    out
+}
+
+fn table_html_to_gfm(table: &str) -> String {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let lower = table.to_ascii_lowercase();
+    let mut search = 0usize;
+    while let Some(tr_rel) = lower[search..].find("<tr") {
+        let tr_start = search + tr_rel;
+        let after = &lower[tr_start..];
+        let Some(tr_end_rel) = after.find("</tr>") else {
+            break;
+        };
+        let tr_html = &table[tr_start..tr_start + tr_end_rel];
+        let cells = table_cells(tr_html);
+        if !cells.is_empty() {
+            rows.push(cells);
+        }
+        search = tr_start + tr_end_rel + 5;
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1);
+    for row in &mut rows {
+        while row.len() < cols {
+            row.push(String::new());
+        }
+    }
+    let mut out = String::new();
+    out.push_str(&gfm_row(&rows[0]));
+    out.push('\n');
+    out.push('|');
+    for _ in 0..cols {
+        out.push_str(" --- |");
+    }
+    for row in rows.iter().skip(1) {
+        out.push('\n');
+        out.push_str(&gfm_row(row));
+    }
+    out
+}
+
+fn gfm_row(cells: &[String]) -> String {
+    let mut s = String::from("|");
+    for c in cells {
+        s.push(' ');
+        s.push_str(&c.replace('|', "\\|"));
+        s.push_str(" |");
+    }
+    s
+}
+
+fn table_cells(tr: &str) -> Vec<String> {
+    let lower = tr.to_ascii_lowercase();
+    let mut cells = Vec::new();
+    let mut i = 0usize;
+    loop {
+        let rest = &lower[i..];
+        let th = rest.find("<th");
+        let td = rest.find("<td");
+        let next = match (th, td) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => break,
+        };
+        let abs = i + next;
+        let is_th = lower[abs..].starts_with("<th");
+        let tag_end_name = if is_th { "</th>" } else { "</td>" };
+        let gt = match lower[abs..].find('>') {
+            Some(g) => abs + g + 1,
+            None => break,
+        };
+        let close = lower[gt..].find(tag_end_name).map(|c| gt + c);
+        let inner = match close {
+            Some(c) => {
+                i = c + tag_end_name.len();
+                &tr[gt..c]
+            }
+            None => break,
+        };
+        cells.push(cell_text(inner));
+    }
+    cells
+}
+
+fn cell_text(html: &str) -> String {
+    let mut s = html.replace("<br>", " ").replace("<br/>", " ").replace("<br />", " ");
+    while let Some(a) = s.find('<') {
+        if let Some(b) = s[a..].find('>') {
+            s.replace_range(a..a + b + 1, "");
+        } else {
+            break;
+        }
+    }
+    s.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Force the same Markdown dialect the source editor uses.
@@ -240,5 +365,14 @@ mod tests {
     fn underline_survives_roundtrip() {
         let md = html_to_markdown("<p>a <u>under</u> b</p>");
         assert!(md.contains("<u>under</u>"), "{md}");
+    }
+
+    #[test]
+    fn table_becomes_gfm() {
+        let html = "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>";
+        let md = html_to_markdown(html);
+        assert!(md.contains("| A | B |") || md.contains("| A |"), "{md}");
+        assert!(md.contains("---"), "{md}");
+        assert!(md.contains("| 1 |") || md.contains("| 1 | 2 |"), "{md}");
     }
 }

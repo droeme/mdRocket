@@ -60,6 +60,31 @@ pub fn heading_marks(markdown: &str) -> Vec<HeadingMark> {
     marks
 }
 
+pub fn delete_section(markdown: &str, byte: usize) -> String {
+    let marks = heading_marks(markdown);
+    let Some(idx) = marks
+        .iter()
+        .position(|m| m.byte == byte)
+        .or_else(|| marks.iter().rposition(|m| m.byte <= byte))
+    else {
+        return markdown.to_string();
+    };
+    let start = marks[idx].byte;
+    let level = marks[idx].level;
+    let end = marks[idx + 1..]
+        .iter()
+        .find(|m| m.level <= level)
+        .map(|m| m.byte)
+        .unwrap_or(markdown.len());
+    let mut out = String::new();
+    out.push_str(&markdown[..start]);
+    out.push_str(&markdown[end..]);
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out
+}
+
 pub fn build_outline(markdown: &str) -> Vec<OutlineNode> {
     nest(
         heading_marks(markdown)
@@ -164,6 +189,18 @@ mod tests {
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].title, "Real");
         assert_eq!(marks[0].line, 5);
+    }
+
+    #[test]
+    fn delete_section_removes_body_until_next_same_level() {
+        let md = "# A\n\npara a\n\n## Child\n\nchild text\n\n# B\n\npara b\n";
+        let marks = heading_marks(md);
+        let a = marks.iter().find(|m| m.title == "A").unwrap();
+        let out = delete_section(md, a.byte);
+        assert!(!out.contains("para a"), "{out}");
+        assert!(!out.contains("Child"), "{out}");
+        assert!(out.contains("# B"), "{out}");
+        assert!(out.contains("para b"), "{out}");
     }
 
     #[test]

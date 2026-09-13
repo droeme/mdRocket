@@ -20,12 +20,32 @@ impl TabSet {
     }
 
     pub fn new_untitled(&mut self, untitled_label: &str) -> TabId {
-        self.untitled_seq += 1;
-        let doc = Document::untitled(self.untitled_seq, untitled_label);
+        let index = self.next_untitled_index();
+        self.untitled_seq = self.untitled_seq.max(index);
+        let doc = Document::untitled(index, untitled_label);
         let id = doc.id;
         self.docs.push(doc);
         self.active = Some(id);
         id
+    }
+
+    fn next_untitled_index(&self) -> u32 {
+        let mut used: Vec<u32> = self
+            .docs
+            .iter()
+            .filter(|d| d.path.is_none())
+            .map(|d| d.untitled_index.max(1))
+            .collect();
+        used.sort_unstable();
+        let mut i = 1u32;
+        for u in used {
+            if u == i {
+                i += 1;
+            } else if u > i {
+                break;
+            }
+        }
+        i
     }
 
     pub fn id_for_path(&self, path: &Path) -> Option<TabId> {
@@ -214,6 +234,18 @@ mod tests {
         set.close(a);
         assert_eq!(set.active, Some(c));
         let _ = (a, b, c);
+    }
+
+    #[test]
+    fn untitled_reuses_closed_index() {
+        let mut set = TabSet::default();
+        let a = set.new_untitled("Unbenannt");
+        assert_eq!(set.docs[0].untitled_index, 1);
+        set.close(a);
+        let b = set.new_untitled("Unbenannt");
+        assert_eq!(set.docs.iter().find(|d| d.id == b).unwrap().untitled_index, 1);
+        let c = set.new_untitled("Unbenannt");
+        assert_eq!(set.docs.iter().find(|d| d.id == c).unwrap().untitled_index, 2);
     }
 
     #[test]

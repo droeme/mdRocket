@@ -42,6 +42,7 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                     let active = tabs.active == Some(id);
                     let title = doc.title(untitled);
                     let dirty = doc.is_dirty();
+                    let locked = doc.readonly;
                     let is_drag = dragging() == Some(id);
                     let class = match (active, is_drag) {
                         (true, true) => "tab active dragging",
@@ -82,6 +83,9 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                                 let c = e.client_coordinates();
                                 menu.set(Some(TabMenu { id, x: c.x, y: c.y }));
                             },
+                            if locked {
+                                span { class: "lock", "🔒" }
+                            }
                             span { class: "name", "{title}" }
                             if dirty {
                                 span { class: "dirty", "•" }
@@ -131,11 +135,22 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                     style: "left: {m.x}px; top: {m.y}px",
                     onmousedown: move |e| e.stop_propagation(),
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::ReloadTab { id: m.id }); }, "{t(lang, \"cmd.reload_tab\")}" }
+                    div { class: "sep" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseTab { id: m.id, force: false }); }, "{t(lang, \"cmd.close_tab\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseLeft { id: m.id, force: false }); }, "{t(lang, \"cmd.close_left\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseRight { id: m.id, force: false }); }, "{t(lang, \"cmd.close_right\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseOthers { id: m.id, force: false }); }, "{t(lang, \"cmd.close_others\")}" }
                     button { onclick: move |_| { menu.set(None); on_cmd.call(Command::CloseAll { force: false }); }, "{t(lang, \"cmd.close_all\")}" }
+                    div { class: "sep" }
+                    button {
+                        class: if tabs.docs.iter().any(|d| d.id == m.id && d.readonly) { "checked" } else { "" },
+                        onclick: move |_| { menu.set(None); on_cmd.call(Command::ToggleReadOnly { id: m.id }); },
+                        if tabs.docs.iter().any(|d| d.id == m.id && d.readonly) {
+                            "✓ {t(lang, \"cmd.readonly\")}"
+                        } else {
+                            "{t(lang, \"cmd.readonly\")}"
+                        }
+                    }
                 }
             }
         }

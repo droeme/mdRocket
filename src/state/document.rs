@@ -22,6 +22,7 @@ pub struct Document {
     pub history: Vec<String>,
     pub hist_idx: isize,
     pub orphaned: bool,
+    pub readonly: bool,
 }
 
 impl Document {
@@ -38,6 +39,7 @@ impl Document {
             history: vec![String::new()],
             hist_idx: 0,
             orphaned: false,
+            readonly: false,
         }
     }
 
@@ -54,6 +56,7 @@ impl Document {
             disk_mtime: stamp.map(|s| s.0),
             disk_len: stamp.map(|s| s.1),
             orphaned: false,
+            readonly: false,
         }
     }
 

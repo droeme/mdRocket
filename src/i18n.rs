@@ -49,6 +49,46 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "cmd.save") => "Save",
         (Lang::De, "cmd.save_as") => "Speichern unter…",
         (Lang::En, "cmd.save_as") => "Save as…",
+        (Lang::De, "cmd.save_all") => "Alle Dateien speichern",
+        (Lang::En, "cmd.save_all") => "Save all files",
+        (Lang::De, "cmd.cut") => "Ausschneiden",
+        (Lang::En, "cmd.cut") => "Cut",
+        (Lang::De, "cmd.copy") => "Kopieren",
+        (Lang::En, "cmd.copy") => "Copy",
+        (Lang::De, "cmd.paste") => "Einfügen",
+        (Lang::En, "cmd.paste") => "Paste",
+        (Lang::De, "cmd.delete") => "Löschen",
+        (Lang::En, "cmd.delete") => "Delete",
+        (Lang::De, "cmd.select_all") => "Alles auswählen",
+        (Lang::En, "cmd.select_all") => "Select all",
+        (Lang::De, "cmd.readonly") => "Schreibschutz in Markdown Rocket",
+        (Lang::En, "cmd.readonly") => "Read-only in Markdown Rocket",
+        (Lang::De, "cmd.new_md") => "Neue Markdown-Datei",
+        (Lang::En, "cmd.new_md") => "New Markdown file",
+        (Lang::De, "cmd.new_txt") => "Neue Textdatei",
+        (Lang::En, "cmd.new_txt") => "New text file",
+        (Lang::De, "files.rename") => "Umbenennen",
+        (Lang::En, "files.rename") => "Rename",
+        (Lang::De, "files.new") => "Neu",
+        (Lang::En, "files.new") => "New",
+        (Lang::De, "outline.delete") => "Absatz löschen",
+        (Lang::En, "outline.delete") => "Delete section",
+        (Lang::De, "view.content_width") => "Breite des Inhaltsbereichs",
+        (Lang::En, "view.content_width") => "Content width",
+        (Lang::De, "view.content_width_limit") => "Breite begrenzen",
+        (Lang::En, "view.content_width_limit") => "Limit width",
+        (Lang::De, "view.content_width_px") => "Breite (Pixel)",
+        (Lang::En, "view.content_width_px") => "Width (pixels)",
+        (Lang::De, "tabs.empty_new") => "Neue Datei",
+        (Lang::En, "tabs.empty_new") => "New file",
+        (Lang::De, "tabs.empty_open") => "Datei öffnen",
+        (Lang::En, "tabs.empty_open") => "Open file",
+        (Lang::De, "dlg.rename_title") => "Umbenennen",
+        (Lang::En, "dlg.rename_title") => "Rename",
+        (Lang::De, "dlg.new_file_title") => "Neue Datei",
+        (Lang::En, "dlg.new_file_title") => "New file",
+        (Lang::De, "dlg.file_name") => "Name",
+        (Lang::En, "dlg.file_name") => "Name",
         (Lang::De, "cmd.reload_tab") => "Neu laden",
         (Lang::En, "cmd.reload_tab") => "Reload",
         (Lang::De, "cmd.close_tab") => "Tab schließen",
@@ -69,7 +109,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "cmd.export_html") => "Export as HTML…",
         (Lang::De, "cmd.undo") => "Rückgängig",
         (Lang::En, "cmd.undo") => "Undo",
-        (Lang::De, "cmd.redo") => "Wiederholen",
+        (Lang::De, "cmd.redo") => "Wiederherstellen",
         (Lang::En, "cmd.redo") => "Redo",
         (Lang::De, "cmd.find") => "Suchen",
         (Lang::En, "cmd.find") => "Find",
@@ -290,15 +330,24 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
     }
 }
 
+pub fn accel(lang: Lang, s: &str) -> String {
+    if lang != Lang::De {
+        return s.to_string();
+    }
+    s.replace("Ctrl", "Strg").replace("Shift", "Umschalt")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const KEYS: &[&str] = &[
         "app.name", "menu.file", "menu.edit", "menu.insert", "menu.view", "menu.help",
-        "cmd.new", "cmd.open", "cmd.open_folder", "cmd.save", "cmd.save_as", "cmd.reload_tab", "cmd.close_tab",
+        "cmd.new", "cmd.open", "cmd.open_folder", "cmd.save", "cmd.save_as", "cmd.save_all", "cmd.reload_tab", "cmd.close_tab",
         "cmd.close_all", "cmd.close_others", "cmd.close_left", "cmd.close_right",
-        "cmd.quit", "cmd.export_pdf", "cmd.export_html", "cmd.undo", "cmd.redo", "cmd.find",
+        "cmd.quit", "cmd.export_pdf", "cmd.export_html", "cmd.undo", "cmd.redo", "cmd.cut", "cmd.copy",
+        "cmd.paste", "cmd.delete", "cmd.select_all", "cmd.readonly", "cmd.new_md", "cmd.new_txt",
+        "cmd.find",
         "cmd.replace", "cmd.find_workspace", "fmt.bold", "fmt.italic", "fmt.underline", "fmt.strike", "fmt.quote",
         "fmt.code", "fmt.codeblock", "fmt.h1", "fmt.h2", "fmt.h3", "fmt.h4", "fmt.h5", "fmt.h6",
         "fmt.link", "fmt.image", "fmt.path", "fmt.ul", "fmt.ol", "fmt.task", "fmt.hr", "fmt.table",
@@ -307,7 +356,9 @@ mod tests {
         "pane.source", "pane.preview", "pane.wysiwyg",
         "view.wysiwyg", "view.sidebar", "view.files", "view.outline", "view.search", "view.theme",
         "view.theme.dark", "view.theme.light", "view.lang", "untitled", "tabs.empty", "status.words", "status.gfm",
-        "outline.empty", "files.empty", "files.refresh", "files.duplicate", "files.delete",
+        "outline.empty", "outline.delete", "files.empty", "files.refresh", "files.duplicate", "files.delete",
+        "files.rename", "files.new", "view.content_width", "view.content_width_limit", "view.content_width_px",
+        "tabs.empty_new", "tabs.empty_open", "dlg.rename_title", "dlg.new_file_title", "dlg.file_name",
         "search.placeholder", "search.replace",
         "search.no_folder", "search.no_hits", "search.regex", "search.case", "search.all_files",
         "search.open_tabs", "search.clear", "status.chars", "status.loading",
@@ -330,6 +381,14 @@ mod tests {
             let en = t(Lang::En, key);
             assert_ne!(de, *key, "missing DE {key}");
             assert_ne!(en, *key, "missing EN {key}");
+            assert_ne!(de, "???", "missing DE {key}");
+            assert_ne!(en, "???", "missing EN {key}");
         }
+    }
+
+    #[test]
+    fn accel_german() {
+        assert_eq!(accel(Lang::De, "Ctrl+Shift+S"), "Strg+Umschalt+S");
+        assert_eq!(accel(Lang::En, "Ctrl+Shift+S"), "Ctrl+Shift+S");
     }
 }

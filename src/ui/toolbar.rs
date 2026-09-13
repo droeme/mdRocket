@@ -1,5 +1,5 @@
 use crate::commands::{Command, FormatAction, SnippetKind};
-use crate::i18n::{t, Lang};
+use crate::i18n::{accel, t, Lang};
 use crate::markdown::wrap::LinePrefix;
 use crate::state::workspace::ViewMode;
 use dioxus::prelude::*;
@@ -11,13 +11,14 @@ pub fn Toolbar(
     find_open: bool,
     on_cmd: EventHandler<Command>,
     mut open: Signal<Option<&'static str>>,
+    readonly: bool,
 ) -> Element {
-    let tip = |key: &'static str, accel: &str| format!("{} ({accel})", t(lang, key));
+    let tip = |key: &'static str, keys: &str| format!("{} ({})", t(lang, key), accel(lang, keys));
     let mut hover = use_signal(|| (0u32, 0u32));
     let table_open = open() == Some("table");
 
     rsx! {
-        div { class: "toolbar",
+        div { class: if readonly { "toolbar readonly" } else { "toolbar" },
             div { class: "group",
                 ToolBtn { label: "B".to_string(), title: tip("fmt.bold", "Ctrl+B"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "**", suffix: "**" })) }
                 ToolBtn { label: "I".to_string(), title: tip("fmt.italic", "Ctrl+I"), active: false, wide: false, onclick: move |_| on_cmd.call(Command::Format(FormatAction::WrapInline { prefix: "*", suffix: "*" })) }

@@ -69,7 +69,7 @@ pub fn Sidebar(
                         if outline.is_empty() {
                             div { class: "empty-state", "{t(lang, \"outline.empty\")}" }
                         }
-                        OutlineTree { nodes: outline, on_jump }
+                        OutlineTree { nodes: outline, lang, on_jump, on_cmd }
                     },
                     SidebarMode::Search => rsx! {
                         SearchPanel {
@@ -120,9 +120,6 @@ fn FileTree(
                             }
                         },
                         oncontextmenu: move |e| {
-                            if is_dir {
-                                return;
-                            }
                             e.prevent_default();
                             e.stop_propagation();
                             let c = e.client_coordinates();
@@ -143,6 +140,13 @@ fn FileTree(
         }
         if let Some((path, x, y)) = menu() {
             {
+                let dir = if path.is_dir() {
+                    path.clone()
+                } else {
+                    path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.clone())
+                };
+                let dir_txt = dir.clone();
+                let rename = path.clone();
                 let dup = path.clone();
                 let del = path.clone();
                 rsx! {
@@ -157,6 +161,27 @@ fn FileTree(
                         class: "tab-menu",
                         style: "left: {x}px; top: {y}px",
                         onmousedown: move |e| e.stop_propagation(),
+                        button {
+                            onclick: move |_| {
+                                menu.set(None);
+                                on_cmd.call(Command::NewFs { dir: dir.clone(), ext: "md" });
+                            },
+                            "{t(lang, \"cmd.new_md\")}"
+                        }
+                        button {
+                            onclick: move |_| {
+                                menu.set(None);
+                                on_cmd.call(Command::NewFs { dir: dir_txt.clone(), ext: "txt" });
+                            },
+                            "{t(lang, \"cmd.new_txt\")}"
+                        }
+                        button {
+                            onclick: move |_| {
+                                menu.set(None);
+                                on_cmd.call(Command::RenameFs { path: rename.clone() });
+                            },
+                            "{t(lang, \"files.rename\")}"
+                        }
                         button {
                             onclick: move |_| {
                                 menu.set(None);
@@ -179,7 +204,13 @@ fn FileTree(
 }
 
 #[component]
-fn OutlineTree(nodes: Vec<OutlineNode>, on_jump: EventHandler<(usize, usize, String)>) -> Element {
+fn OutlineTree(
+    nodes: Vec<OutlineNode>,
+    lang: Lang,
+    on_jump: EventHandler<(usize, usize, String)>,
+    on_cmd: EventHandler<Command>,
+) -> Element {
+    let mut menu = use_signal(|| None::<(usize, f64, f64)>);
     rsx! {
         for node in nodes.into_iter() {
             {
@@ -192,10 +223,40 @@ fn OutlineTree(nodes: Vec<OutlineNode>, on_jump: EventHandler<(usize, usize, Str
                     div {
                         class: "tree-row",
                         style: "padding-left: {pad}px",
-                        onclick: move |_| on_jump.call((line, byte, title.clone())),
+                        onclick: move |_| {
+                            menu.set(None);
+                            on_jump.call((line, byte, title.clone()));
+                        },
+                        oncontextmenu: move |e| {
+                            e.prevent_default();
+                            e.stop_propagation();
+                            let c = e.client_coordinates();
+                            menu.set(Some((byte, c.x, c.y)));
+                        },
                         span { class: "label", "{node.title}" }
                     }
-                    OutlineTree { nodes: kids, on_jump }
+                    OutlineTree { nodes: kids, lang, on_jump, on_cmd }
+                }
+            }
+        }
+        if let Some((byte, x, y)) = menu() {
+            div {
+                class: "tab-menu-backdrop",
+                onmousedown: move |e| {
+                    e.stop_propagation();
+                    menu.set(None);
+                },
+            }
+            div {
+                class: "tab-menu",
+                style: "left: {x}px; top: {y}px",
+                onmousedown: move |e| e.stop_propagation(),
+                button {
+                    onclick: move |_| {
+                        menu.set(None);
+                        on_cmd.call(Command::DeleteOutline { byte });
+                    },
+                    "{t(lang, \"outline.delete\")}"
                 }
             }
         }
