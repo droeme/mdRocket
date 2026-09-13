@@ -57,6 +57,7 @@ fn main() {
         return;
     }
     let _ = START_FILES.set(files);
+    crate::fs::assoc::register_file_icons_async();
     let css = include_str!("../assets/main.css");
     let saved = config::load();
     let w = saved.window_w.clamp(900.0, 4000.0);

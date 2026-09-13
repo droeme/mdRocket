@@ -17,7 +17,7 @@ use dioxus::desktop::tao::event::{Event as TaoEvent, WindowEvent};
 use dioxus::prelude::*;
 use std::path::{Path, PathBuf};
 
-const APP_CSS: &str = include_str!("../assets/main.css");
+
 
 #[derive(Clone, PartialEq, Eq)]
 enum PendingKind {
@@ -70,7 +70,18 @@ pub fn App() -> Element {
     use_hook(|| {
         let mut t = tabs.write();
         if let Some(root) = workspace.read().root.clone() {
-            tree.set(fs::tree::read_dir_nodes(&root));
+            tree_loading.set(true);
+            spawn(async move {
+                let root2 = root.clone();
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                std::thread::spawn(move || {
+                    let nodes = fs::tree::read_dir_nodes(&root2);
+                    let _ = tx.send(nodes);
+                });
+                let nodes = wait_channel(rx).await;
+                tree.set(nodes);
+                tree_loading.set(false);
+            });
         }
         if !cfg.last_files.is_empty() {
             for p in &cfg.last_files {
@@ -104,7 +115,6 @@ pub fn App() -> Element {
         crate::watch::set_root(workspace.read().root.clone());
         publish_open_stamps(&tabs());
         dioxus::desktop::window().set_close_behavior(WindowCloseBehaviour::WindowHides);
-        crate::fs::assoc::register_file_icons();
         #[cfg(windows)]
         {
             use dioxus::desktop::tao::platform::windows::WindowExtWindows;
@@ -1158,7 +1168,6 @@ pub fn App() -> Element {
     };
 
     rsx! {
-        style { dangerous_inner_html: "{APP_CSS}" }
         div {
             class: "{root_class}",
             tabindex: "0",

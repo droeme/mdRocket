@@ -8,6 +8,13 @@ pub fn register_file_icons() {
     register_windows();
 }
 
+/// Overlap association work with WebView startup.
+pub fn register_file_icons_async() {
+    let _ = std::thread::Builder::new()
+        .name("mr-assoc".into())
+        .spawn(register_file_icons);
+}
+
 #[cfg(windows)]
 fn register_windows() {
     let Ok(exe) = std::env::current_exe() else {
@@ -18,9 +25,22 @@ fn register_windows() {
     };
     let md_ico = dir.join("file-md.ico");
     let txt_ico = dir.join("file-txt.ico");
+    let exe_s = exe.to_string_lossy().replace('/', "\\");
+    let stamp = format!("{exe_s}|{}", env!("CARGO_PKG_VERSION"));
+    let stamp_path = dir.join("file-assoc.stamp");
+    let icos_ok = md_ico.is_file()
+        && txt_ico.is_file()
+        && md_ico.metadata().map(|m| m.len() == MD_ICO.len() as u64).unwrap_or(false)
+        && txt_ico.metadata().map(|m| m.len() == TXT_ICO.len() as u64).unwrap_or(false);
+    if icos_ok {
+        if let Ok(prev) = std::fs::read_to_string(&stamp_path) {
+            if prev.trim() == stamp {
+                return;
+            }
+        }
+    }
     write_if_changed(&md_ico, MD_ICO);
     write_if_changed(&txt_ico, TXT_ICO);
-    let exe_s = exe.to_string_lossy().replace('/', "\\");
     let md_s = md_ico.to_string_lossy().replace('/', "\\");
     let txt_s = txt_ico.to_string_lossy().replace('/', "\\");
     let open = format!("\"{exe_s}\" \"%1\"");
@@ -34,15 +54,16 @@ fn register_windows() {
         Some("MarkdownRocket.txt"),
         "",
     );
+    let _ = std::fs::write(stamp_path, stamp);
 }
 
 fn write_if_changed(path: &std::path::Path, bytes: &[u8]) {
-    if path.is_file() {
-        if let Ok(existing) = std::fs::read(path) {
-            if existing == bytes {
-                return;
-            }
-        }
+    if path
+        .metadata()
+        .map(|m| m.len() == bytes.len() as u64)
+        .unwrap_or(false)
+    {
+        return;
     }
     let _ = std::fs::write(path, bytes);
 }

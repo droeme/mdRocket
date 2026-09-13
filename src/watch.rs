@@ -172,8 +172,8 @@ fn send_to(port: u16, files: &[PathBuf]) -> bool {
     let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) else {
         return false;
     };
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
     let Ok(mut writer) = stream.try_clone() else {
         return false;
     };

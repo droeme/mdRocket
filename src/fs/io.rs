@@ -194,8 +194,12 @@ pub fn markdown_rel_path(file: &Path, from_dir: Option<&Path>) -> String {
 }
 
 fn dunce_like(p: &Path) -> PathBuf {
-    let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    strip_extended_prefix(&c)
+    let raw = p.to_string_lossy();
+    if raw.starts_with(r"\\?\") {
+        let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        return strip_extended_prefix(&c);
+    }
+    strip_extended_prefix(p)
 }
 
 fn strip_extended_prefix(p: &Path) -> PathBuf {

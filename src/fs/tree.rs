@@ -101,7 +101,7 @@ pub fn dir_has_notes(dir: &Path) -> bool {
     let mut visited = 0usize;
     while let Some((p, depth)) = stack.pop() {
         visited += 1;
-        if visited > 400 {
+        if visited > 120 {
             return true;
         }
         let Ok(rd) = fs::read_dir(&p) else {
@@ -110,7 +110,8 @@ pub fn dir_has_notes(dir: &Path) -> bool {
         for entry in rd.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if path.is_dir() {
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
                 if is_hidden_dir(&name) || (name.starts_with('.') && name != ".gitignore") {
                     continue;
                 }
@@ -188,7 +189,7 @@ pub fn read_dir_nodes(dir: &Path) -> Vec<FsNode> {
         if name.starts_with('.') && name != ".gitignore" {
             continue;
         }
-        let is_dir = path.is_dir();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or_else(|_| path.is_dir());
         if is_dir && is_hidden_dir(&name) {
             continue;
         }
