@@ -614,7 +614,11 @@ mark.search-hl {
 }
 .md-body img { max-width: 100%; }
 .md-body input[type="checkbox"] { pointer-events: none; }
-.wysiwyg-pane .md-body { outline: none; min-height: 100%; }
+.wysiwyg-pane .md-body {
+  outline: none;
+  min-height: 100%;
+  white-space: pre-wrap;
+}
 
 .statusbar {
   height: 24px;

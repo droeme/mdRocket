@@ -123,6 +123,17 @@ mod tests {
     }
 
     #[test]
+    fn dirty_tracks_spaces() {
+        let mut d = Document::from_path(PathBuf::from("a.md"), "hello".into());
+        d.content.push(' ');
+        assert!(d.is_dirty());
+        d.content.push_str("\n  ");
+        assert!(d.is_dirty());
+        d.content = "hello".into();
+        assert!(!d.is_dirty());
+    }
+
+    #[test]
     fn undo_steps_walk_history_backwards() {
         let mut d = Document::from_path(PathBuf::from("a.md"), "a".into());
         d.push_history("ab");

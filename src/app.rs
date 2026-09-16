@@ -1360,7 +1360,7 @@ pub fn App() -> Element {
                             },
                         }
                     }
-                    ui::tabs::TabStrip { tabs: tset.clone(), lang, on_cmd }
+                    ui::tabs::TabStrip { tabs: tset.clone(), live_text: text.clone(), lang, on_cmd }
                     if tset.docs.is_empty() {
                     div { class: "empty-editor",
                         div { "{t(lang, \"tabs.empty\")}" }

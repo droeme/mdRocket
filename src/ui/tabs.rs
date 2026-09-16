@@ -12,7 +12,7 @@ struct TabMenu {
 }
 
 #[component]
-pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Element {
+pub fn TabStrip(tabs: TabSet, live_text: String, lang: Lang, on_cmd: EventHandler<Command>) -> Element {
     let untitled = t(lang, "untitled");
     let mut menu = use_signal(|| None::<TabMenu>);
     let mut dragging = use_signal(|| None::<TabId>);
@@ -41,7 +41,11 @@ pub fn TabStrip(tabs: TabSet, lang: Lang, on_cmd: EventHandler<Command>) -> Elem
                     let id = doc.id;
                     let active = tabs.active == Some(id);
                     let title = doc.title(untitled);
-                    let dirty = doc.is_dirty();
+                    let dirty = if active {
+                        doc.orphaned || live_text != doc.saved_content
+                    } else {
+                        doc.is_dirty()
+                    };
                     let locked = doc.readonly;
                     let is_drag = dragging() == Some(id);
                     let class = match (active, is_drag) {

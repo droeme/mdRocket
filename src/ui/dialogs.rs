@@ -61,9 +61,9 @@ pub fn DialogHost(
                         h2 { "{t(lang, \"dlg.save_title\")}" }
                         p { "{message}" }
                         div { class: "modal-actions",
-                            button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
-                            button { onclick: move |_| on_discard.call(()), "{t(lang, \"dlg.discard\")}" }
                             button { class: "primary", onclick: move |_| on_save.call(()), "{t(lang, \"dlg.save\")}" }
+                            button { onclick: move |_| on_discard.call(()), "{t(lang, \"dlg.discard\")}" }
+                            button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
                         }
                     }
                 },

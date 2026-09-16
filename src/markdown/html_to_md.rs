@@ -1,18 +1,46 @@
 const U_OPEN: &str = "\u{E000}U\u{E001}";
 const U_CLOSE: &str = "\u{E000}/U\u{E001}";
+const SP: &str = "\u{E002}";
 
 pub fn html_to_markdown(html: &str) -> String {
     let with_tables = html_tables_to_gfm(html);
-    let protected = with_tables
-        .replace("<u>", U_OPEN)
-        .replace("</u>", U_CLOSE)
-        .replace("<U>", U_OPEN)
-        .replace("</U>", U_CLOSE);
+    let protected = protect_text_spaces(
+        &with_tables
+            .replace("<u>", U_OPEN)
+            .replace("</u>", U_CLOSE)
+            .replace("<U>", U_OPEN)
+            .replace("</U>", U_CLOSE)
+            .replace("&nbsp;", SP)
+            .replace('\u{00A0}', SP),
+    );
     let md = match htmd::convert(&protected) {
         Ok(md) => canonicalize(&md),
         Err(_) => canonicalize(&protected),
     };
-    md.replace(U_OPEN, "<u>").replace(U_CLOSE, "</u>")
+    md.replace(U_OPEN, "<u>")
+        .replace(U_CLOSE, "</u>")
+        .replace(SP, " ")
+}
+
+/// Keep typed spaces through htmd (it otherwise collapses them).
+fn protect_text_spaces(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                out.push(c);
+            }
+            '>' => {
+                in_tag = false;
+                out.push(c);
+            }
+            ' ' if !in_tag => out.push_str(SP),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn html_tables_to_gfm(html: &str) -> String {
@@ -141,7 +169,7 @@ fn cell_text(html: &str) -> String {
 
 /// Force the same Markdown dialect the source editor uses.
 fn canonicalize(md: &str) -> String {
-    let trimmed = md.trim();
+    let trimmed = md.trim_matches('\n');
     let mut out = String::new();
     let mut in_fence = false;
     let mut prev_blank = false;
@@ -160,7 +188,7 @@ fn canonicalize(md: &str) -> String {
             prev_blank = false;
             continue;
         }
-        let mut line = line.trim_end().to_string();
+        let mut line = line.to_string();
         if looks_like_setext(&line, b'=') {
             if let Some(title) = last_nonempty_paragraph(&out) {
                 strip_last_paragraph(&mut out);
@@ -201,7 +229,7 @@ fn canonicalize(md: &str) -> String {
     while out.ends_with("\n\n\n") {
         out.pop();
     }
-    out.trim().to_string()
+    out.trim_matches('\n').to_string()
 }
 
 fn is_fence(line: &str) -> bool {
@@ -365,6 +393,15 @@ mod tests {
     fn underline_survives_roundtrip() {
         let md = html_to_markdown("<p>a <u>under</u> b</p>");
         assert!(md.contains("<u>under</u>"), "{md}");
+    }
+
+    #[test]
+    fn spaces_are_kept() {
+        let md = html_to_markdown("<p>hello  world </p>");
+        assert!(md.contains("hello  world"), "{md:?}");
+        assert!(md.contains("world "), "{md:?}");
+        let only = html_to_markdown("<p>a </p>");
+        assert!(only.contains("a "), "{only:?}");
     }
 
     #[test]
