@@ -288,8 +288,8 @@ fn ImageGrabber(
                 }
             }
             div { class: "modal-actions",
-                button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
                 button { class: "primary", onclick: move |_| insert(()), "{t(lang, \"dlg.insert\")}" }
+                button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
             }
         }
     }
@@ -346,8 +346,8 @@ fn PathGrabber(
                 }
             }
             div { class: "modal-actions",
-                button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
                 button { class: "primary", onclick: move |_| insert(()), "{t(lang, \"dlg.insert\")}" }
+                button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
             }
         }
     }

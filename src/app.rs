@@ -1147,9 +1147,9 @@ pub fn App() -> Element {
     let win_title = match tset.active_doc() {
         Some(d) => {
             if let Some(p) = &d.path {
-                format!("{} - {}", crate::version::APP_NAME, fs::io::display_path(p))
+                format!("{} - {}", fs::io::display_path(p), crate::version::APP_NAME)
             } else {
-                format!("{} - {}", crate::version::APP_NAME, d.title(t(lang, "untitled")))
+                format!("{} - {}", d.title(t(lang, "untitled")), crate::version::APP_NAME)
             }
         }
         None => crate::version::APP_NAME.to_string(),
