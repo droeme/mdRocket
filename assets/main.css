@@ -23,6 +23,7 @@
   --caret: #aeafad;
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
   --logo-plate: #f4f1ea;
+  --heading: #7ec8e8;
 }
 
 .theme-light {
@@ -45,6 +46,7 @@
   --caret: #111;
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
   --logo-plate: #ffffff;
+  --heading: #2f8bb4;
 }
 
 * { box-sizing: border-box; }
@@ -117,6 +119,12 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .menubar .menu {
   position: relative;
+}
+.menubar,
+.menubar button,
+.tab-menu,
+.tab-menu button {
+  cursor: default;
 }
 .menubar .menu-btn {
   padding: 3px 10px;
@@ -579,7 +587,7 @@ mark.search-hl {
 }
 .md-body h1, .md-body h2, .md-body h3,
 .md-body h4, .md-body h5, .md-body h6 {
-  color: #7ec8e8;
+  color: var(--heading);
 }
 .md-body a { color: var(--accent); }
 .md-body code {
