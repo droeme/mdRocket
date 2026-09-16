@@ -123,7 +123,9 @@ button:disabled { opacity: 0.45; cursor: default; }
 .menubar,
 .menubar button,
 .tab-menu,
-.tab-menu button {
+.tab-menu button,
+.tabstrip,
+.tabstrip button {
   cursor: default;
 }
 .menubar .menu-btn {
@@ -393,7 +395,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   min-height: 32px;
   position: relative;
 }
-.tabstrip.dragging { cursor: pointer; }
+.tabstrip.dragging { cursor: default; }
 .tab {
   display: flex;
   align-items: center;
@@ -404,7 +406,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   max-width: 220px;
   background: var(--bg-tab);
   color: var(--fg-muted);
-  cursor: pointer;
+  cursor: default;
   position: relative;
 }
 .tab.active {
@@ -413,13 +415,13 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .tab.dragging {
   opacity: 0.55;
-  cursor: pointer;
+  cursor: default;
 }
 .tab .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab .dirty { color: var(--accent); }
-.tab .x { opacity: 0.5; padding: 0 4px; cursor: pointer; }
+.tab .x { opacity: 0.5; padding: 0 4px; cursor: default; }
 .tab .x:hover { opacity: 1; color: var(--danger); }
-.tab-add { padding: 0 10px; color: var(--fg-muted); white-space: nowrap; cursor: pointer; }
+.tab-add { padding: 0 10px; color: var(--fg-muted); white-space: nowrap; cursor: default; }
 .tabstrip-spacer { flex: 1; }
 .tab-menu-backdrop {
   position: fixed;
