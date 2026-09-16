@@ -1,16 +1,29 @@
+use crate::commands::Command;
+use crate::i18n::Lang;
+use crate::ui::editor::ClipboardMenu;
 use dioxus::prelude::*;
 
 #[component]
 pub fn WysiwygPane(
     html: String,
     editable: bool,
+    lang: Lang,
+    readonly: bool,
+    on_cmd: EventHandler<Command>,
     on_input: EventHandler<()>,
     on_drop_files: EventHandler<DragEvent>,
     on_drag_over: EventHandler<DragEvent>,
 ) -> Element {
+    let mut menu = use_signal(|| None::<(f64, f64)>);
     rsx! {
         div {
             class: "wysiwyg-pane",
+            oncontextmenu: move |e| {
+                e.prevent_default();
+                e.stop_propagation();
+                let c = e.client_coordinates();
+                menu.set(Some((c.x, c.y)));
+            },
             ondragover: move |e| {
                 e.prevent_default();
                 e.stop_propagation();
@@ -27,6 +40,16 @@ pub fn WysiwygPane(
                 spellcheck: "true",
                 dangerous_inner_html: "{html}",
                 oninput: move |_| on_input.call(()),
+            }
+            if let Some((x, y)) = menu() {
+                ClipboardMenu {
+                    lang,
+                    readonly,
+                    x,
+                    y,
+                    on_cmd,
+                    on_close: move |_| menu.set(None),
+                }
             }
         }
     }

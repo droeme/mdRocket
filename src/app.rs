@@ -120,6 +120,17 @@ pub fn App() -> Element {
             use dioxus::desktop::tao::platform::windows::WindowExtWindows;
             crate::watch::set_hwnd(dioxus::desktop::window().window.hwnd());
         }
+        spawn(async move {
+            let mut eval = document::eval(
+                r#"
+                const go = () => dioxus.send(true);
+                requestAnimationFrame(() => requestAnimationFrame(go));
+                setTimeout(go, 50);
+                "#,
+            );
+            let _ = eval.recv::<bool>().await;
+            crate::reveal_main_window();
+        });
     });
 
     use_effect(move || {
@@ -1387,6 +1398,7 @@ pub fn App() -> Element {
                                     lang,
                                     highlight: search_hl(),
                                     readonly,
+                                    on_cmd,
                                     on_cursor: move |(l, c, sel)| {
                                         cursor.set((l, c));
                                         selected_chars.set(sel);
@@ -1429,6 +1441,9 @@ pub fn App() -> Element {
                             ui::wysiwyg::WysiwygPane {
                                 key: "{wysiwyg_gen()}-{active_id():?}",
                                 html: wysiwyg_seed(),
+                                lang,
+                                readonly,
+                                on_cmd,
                                 editable: !readonly,
                                 on_drag_over: move |e: DragEvent| {
                                     let c = e.client_coordinates();

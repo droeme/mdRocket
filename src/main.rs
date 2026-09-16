@@ -22,6 +22,7 @@ use std::borrow::Cow;
 use std::fs as stdfs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn window_icon() -> Option<Icon> {
     const RGBA: &[u8] = include_bytes!("../assets/branding/icon-64.rgba");
@@ -29,6 +30,7 @@ fn window_icon() -> Option<Icon> {
 }
 
 static START_FILES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+static START_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 
 pub fn startup_files() -> &'static [PathBuf] {
     START_FILES.get().map(|v| v.as_slice()).unwrap_or(&[])
@@ -68,29 +70,100 @@ fn main() {
     };
     let w = saved.window_w.clamp(900.0, 4000.0);
     let h = saved.window_h.clamp(600.0, 3000.0);
+    START_MAXIMIZED.store(saved.window_maximized, Ordering::Relaxed);
+    // Hidden until the first UI paint (see reveal_main_window). Creating the window
+    // maximized/visible lets Windows flash a title-bar strip before the WebView exists.
     let mut builder = WindowBuilder::new()
         .with_title(version::APP_NAME)
         .with_inner_size(LogicalSize::new(w, h))
         .with_min_inner_size(LogicalSize::new(900.0, 600.0))
         .with_window_icon(window_icon())
         .with_theme(Some(if dark { Theme::Dark } else { Theme::Light }))
-        .with_maximized(saved.window_maximized);
+        .with_visible(false)
+        .with_maximized(false);
     if let (Some(x), Some(y)) = (saved.window_x, saved.window_y) {
         if x > -2000 && y > -2000 && x < 8000 && y < 5000 {
             builder = builder.with_position(PhysicalPosition::new(x, y));
         }
     }
+    let scheme = if dark { "dark" } else { "light" };
     let cfg = Config::new()
         .with_menu(None)
+        .with_disable_context_menu(true)
         .with_close_behaviour(WindowCloseBehaviour::WindowHides)
         .with_background_color(bg)
         .with_custom_head(format!(
-            "<style>html,body,#main,#dioxus-root{{background:{hex}!important;margin:0;height:100%;}}</style><style>{css}</style>"
+            "<meta name=\"color-scheme\" content=\"{scheme}\"><style>html{{color-scheme:{scheme};}}html,body,#main,#dioxus-root{{background:{hex}!important;margin:0;height:100%;}}</style><style>{css}</style>"
         ))
+        .with_on_window(move |window, _| {
+            #[cfg(windows)]
+            apply_native_chrome(&window, dark);
+        })
         .with_window(builder)
         .with_custom_protocol("mdasset", |_webview_id, request| serve_mdasset(request));
 
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(app::App);
+}
+
+/// Show the window after the first UI frame so Windows does not flash an empty title bar.
+pub fn reveal_main_window() {
+    let w = dioxus::desktop::window();
+    if START_MAXIMIZED.load(Ordering::Relaxed) {
+        w.set_maximized(true);
+    }
+    w.set_visible(true);
+    w.set_focus();
+}
+
+#[cfg(windows)]
+fn apply_native_chrome(window: &dioxus::desktop::tao::window::Window, dark: bool) {
+    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+        DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+    let hwnd = window.hwnd();
+    if hwnd == 0 {
+        return;
+    }
+    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let disable: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            std::ptr::from_ref(&disable).cast(),
+            4,
+        );
+        let immersive: i32 = i32::from(dark);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            std::ptr::from_ref(&immersive).cast(),
+            4,
+        );
+        // COLORREF is 0x00BBGGRR
+        let caption: u32 = if dark { 0x00_1e_1e_1e } else { 0x00_ff_ff_ff };
+        let text: u32 = if dark { 0x00_e8_e8_e8 } else { 0x00_11_11_11 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as u32,
+            std::ptr::from_ref(&caption).cast(),
+            4,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR as u32,
+            std::ptr::from_ref(&text).cast(),
+            4,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            std::ptr::from_ref(&caption).cast(),
+            4,
+        );
+    }
 }
 
 fn serve_mdasset(

@@ -1,5 +1,6 @@
+use crate::commands::Command;
 use crate::config::Theme;
-use crate::i18n::Lang;
+use crate::i18n::{t, Lang};
 use dioxus::prelude::*;
 
 #[derive(Clone, Debug, Default)]
@@ -18,13 +19,15 @@ pub fn SourceEditor(
     lang: Lang,
     highlight: String,
     readonly: bool,
+    on_cmd: EventHandler<Command>,
     on_cursor: EventHandler<(usize, usize, usize)>,
 ) -> Element {
-    let _ = (theme, lang);
+    let _ = theme;
     let text = value();
     let line_count = text.lines().count().max(1);
     let hl_html = highlight_html(&text, &highlight);
     let mut seeded = use_signal(|| false);
+    let mut menu = use_signal(|| None::<(f64, f64)>);
 
     use_effect(move || {
         let current = value();
@@ -34,7 +37,14 @@ pub fn SourceEditor(
     });
 
     rsx! {
-        div { class: "editor-host",
+        div {
+            class: "editor-host",
+            oncontextmenu: move |e| {
+                e.prevent_default();
+                e.stop_propagation();
+                let c = e.client_coordinates();
+                menu.set(Some((c.x, c.y)));
+            },
             div { class: "line-gutter", id: "line-gutter",
                 for i in 1..=line_count {
                     div { class: "ln", "{i}" }
@@ -80,6 +90,68 @@ pub fn SourceEditor(
                     },
                 }
             }
+            if let Some((x, y)) = menu() {
+                ClipboardMenu {
+                    lang,
+                    readonly,
+                    x,
+                    y,
+                    on_cmd,
+                    on_close: move |_| menu.set(None),
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn ClipboardMenu(
+    lang: Lang,
+    readonly: bool,
+    x: f64,
+    y: f64,
+    on_cmd: EventHandler<Command>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let acc = |s: &'static str| crate::i18n::accel(lang, s);
+    let item = move |label: &'static str, keys: &'static str, cmd: Command, enabled: bool| {
+        rsx! {
+            button {
+                disabled: !enabled,
+                onclick: move |_| {
+                    if !enabled {
+                        return;
+                    }
+                    on_close.call(());
+                    on_cmd.call(cmd.clone());
+                },
+                span { "{t(lang, label)}" }
+                span { class: "accel", "{acc(keys)}" }
+            }
+        }
+    };
+    rsx! {
+        div {
+            class: "tab-menu-backdrop",
+            onmousedown: move |e| {
+                e.stop_propagation();
+                on_close.call(());
+            },
+            oncontextmenu: move |e| {
+                e.prevent_default();
+                on_close.call(());
+            },
+        }
+        div {
+            class: "tab-menu",
+            style: "left: {x}px; top: {y}px",
+            onmousedown: move |e| e.stop_propagation(),
+            {item("cmd.cut", "Ctrl+X", Command::Cut, !readonly)}
+            {item("cmd.copy", "Ctrl+C", Command::Copy, true)}
+            {item("cmd.paste", "Ctrl+V", Command::Paste, !readonly)}
+            {item("cmd.delete", "Del", Command::DeleteSelection, !readonly)}
+            div { class: "sep" }
+            {item("cmd.select_all", "Ctrl+A", Command::SelectAll, true)}
         }
     }
 }
@@ -509,7 +581,7 @@ pub async fn set_wysiwyg_caret_offset(offset: usize) {
 }
 
 pub async fn clipboard_exec(cmd: &str) {
-    let eval = document::eval(
+    let mut eval = document::eval(
         r#"
         const cmd = await dioxus.recv();
         const wys = document.querySelector('.wysiwyg-pane .md-body');
@@ -524,6 +596,7 @@ pub async fn clipboard_exec(cmd: &str) {
         "#,
     );
     let _ = eval.send(cmd);
+    let _ = eval.recv::<bool>().await;
 }
 
 pub async fn tab_in_wysiwyg_table(shift: bool) -> bool {

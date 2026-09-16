@@ -422,12 +422,16 @@ button:disabled { opacity: 0.45; cursor: default; }
   padding: 4px 0;
 }
 .tab-menu button {
-  display: block;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   width: 100%;
   text-align: left;
   padding: 6px 12px;
   font-size: 13px;
+  gap: 16px;
 }
+.tab-menu .accel { color: var(--fg-muted); font-size: 12px; }
 .tab-menu button:hover { background: var(--bg-selected); color: var(--fg-strong); }
 
 .split {
