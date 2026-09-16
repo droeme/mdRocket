@@ -131,6 +131,12 @@ button:disabled { opacity: 0.45; cursor: default; }
   border-radius: 3px;
   font-size: 13px;
 }
+.menubar .menu-btn:hover,
+.menubar .menu.open .menu-btn,
+.menubar .dropdown button:hover {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
 .menubar .dropdown {
   display: none;
   position: absolute;
@@ -634,6 +640,40 @@ mark.search-hl {
 }
 .statusbar .spacer { flex: 1; }
 .statusbar button { padding: 0 6px; font-size: 12px; color: var(--fg-muted); }
+
+.export-progress {
+  position: fixed;
+  right: 14px;
+  bottom: 36px;
+  z-index: 80;
+  min-width: 260px;
+  max-width: 360px;
+  background: var(--bg-toolbar);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 10px 12px 12px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.export-progress-label { margin-bottom: 8px; }
+.export-progress-track {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--bg-input);
+  overflow: hidden;
+}
+.export-progress-fill {
+  height: 100%;
+  width: 40%;
+  border-radius: 99px;
+  background: var(--accent);
+  animation: export-slide 1.15s ease-in-out infinite;
+}
+@keyframes export-slide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(320%); }
+}
 
 .modal-backdrop {
   position: fixed;

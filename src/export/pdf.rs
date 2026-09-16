@@ -1,7 +1,9 @@
 use crate::markdown::render::gfm_options;
 use pulldown_cmark::{Event, Tag, TagEnd};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Convert Markdown to a simple multi-page PDF (Helvetica, A4). Direct file write, no print dialog.
 pub fn markdown_to_pdf_bytes(markdown: &str, title: &str) -> Result<Vec<u8>, String> {
@@ -22,6 +24,22 @@ pub fn write_pdf_html(path: &Path, html: &str) -> Result<(), String> {
     Err("HTML-PDF-Druck nicht verfügbar".into())
 }
 
+fn is_pdf_file(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 5];
+    f.read_exact(&mut buf).is_ok() && &buf == b"%PDF-"
+}
+
+fn path_slash(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+fn file_url(path: &Path) -> String {
+    format!("file:///{}", path_slash(path))
+}
+
 fn print_html_chromium(html: &str, dest: &Path) -> bool {
     let Some(browser) = find_chromium() else {
         return false;
@@ -32,31 +50,77 @@ fn print_html_chromium(html: &str, dest: &Path) -> bool {
         .map(|d| d.as_millis())
         .unwrap_or(1);
     let html_path = tmp_dir.join(format!("markdown-rocket-{id}.html"));
-    let pdf_path = dest.to_path_buf();
+    let pdf_tmp = tmp_dir.join(format!("markdown-rocket-{id}.pdf"));
     if std::fs::write(&html_path, html).is_err() {
         return false;
     }
-    let html_url = format!("file:///{}", html_path.display().to_string().replace('\\', "/"));
-    let pdf_arg = format!("--print-to-pdf={}", pdf_path.display());
-    let mut cmd = std::process::Command::new(&browser);
-    cmd.args([
-        "--headless",
-        "--disable-gpu",
-        "--no-first-run",
-        "--no-pdf-header-footer",
-        "--run-all-compositor-stages-before-draw",
-        "--virtual-time-budget=8000",
-        &pdf_arg,
-        &html_url,
-    ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+    let pdf_arg = format!("--print-to-pdf={}", path_slash(&pdf_tmp));
+    let html_path_s = path_slash(&html_path);
+    let html_url = file_url(&html_path);
+    let headless = ["--headless=old", "--headless=new", "--headless"];
+    let sources = [html_path_s.as_str(), html_url.as_str()];
+    let mut ok = false;
+    'attempts: for hl in headless {
+        for src in sources {
+            if pdf_tmp.exists() {
+                let _ = std::fs::remove_file(&pdf_tmp);
+            }
+            let mut cmd = Command::new(&browser);
+            cmd.args([
+                hl,
+                "--disable-gpu",
+                "--disable-extensions",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--no-pdf-header-footer",
+                "--hide-scrollbars",
+                "--allow-file-access-from-files",
+                "--disable-popup-blocking",
+                "--noerrdialogs",
+                "--run-all-compositor-stages-before-draw",
+                "--virtual-time-budget=12000",
+                pdf_arg.as_str(),
+                src,
+            ]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            if run_timeout(&mut cmd, Duration::from_secs(25)) && is_pdf_file(&pdf_tmp) {
+                ok = true;
+                break 'attempts;
+            }
+        }
     }
-    let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
     let _ = std::fs::remove_file(&html_path);
-    ok && pdf_path.is_file() && pdf_path.metadata().map(|m| m.len() > 200).unwrap_or(false)
+    if ok {
+        let copied = std::fs::copy(&pdf_tmp, dest).is_ok();
+        let _ = std::fs::remove_file(&pdf_tmp);
+        return copied && is_pdf_file(dest);
+    }
+    let _ = std::fs::remove_file(&pdf_tmp);
+    false
+}
+
+fn run_timeout(cmd: &mut Command, limit: Duration) -> bool {
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if start.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => return false,
+        }
+    }
 }
 
 fn find_chromium() -> Option<std::path::PathBuf> {

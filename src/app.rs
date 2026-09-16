@@ -66,6 +66,7 @@ pub fn App() -> Element {
     let mut tree_loading = use_signal(|| false);
     let mut wysiwyg_dirty = use_signal(|| false);
     let ignore_wysiwyg = use_signal(|| false);
+    let mut exporting = use_signal(|| None::<&'static str>);
 
     use_hook(|| {
         let mut t = tabs.write();
@@ -529,6 +530,52 @@ pub fn App() -> Element {
         });
     });
 
+    let begin_export = move |pdf: bool| {
+        let tset = tabs();
+        let title = tset
+            .active_doc()
+            .map(|d| d.title("document"))
+            .unwrap_or_else(|| "document".into());
+        let stem = Path::new(&title)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
+        let base = tset.active_doc().and_then(|d| d.base_dir()).map(|p| p.to_path_buf());
+        let md = editor_text();
+        let html = standalone_html(&md, &title, base.as_deref());
+        spawn(async move {
+            let picked = if pdf {
+                fs::io::pick_export(&stem, "pdf", "PDF").await
+            } else {
+                fs::io::pick_export(&stem, "html", "HTML").await
+            };
+            let Some(path) = picked else {
+                return;
+            };
+            exporting.set(Some(if pdf { "pdf" } else { "html" }));
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let r = if pdf {
+                    crate::export::pdf::write_pdf_html(&path, &html)
+                        .or_else(|_| crate::export::pdf::write_pdf(&path, &md, &stem))
+                } else {
+                    std::fs::write(&path, html).map_err(|e| e.to_string())
+                };
+                let _ = tx.send(r.err());
+            });
+            let err = wait_channel(rx).await;
+            let mut eval = document::eval("setTimeout(() => dioxus.send(true), 400);");
+            let _ = eval.recv::<bool>().await;
+            exporting.set(None);
+            if let Some(msg) = err {
+                dialog.set(Some(Dialog::Notice {
+                    title: t(config().language, "dlg.err_title").to_string(),
+                    body: msg,
+                }));
+            }
+        });
+    };
+
     let mut dispatch = move |cmd: Command| {
         match cmd {
             Command::NewTab => {
@@ -967,8 +1014,8 @@ pub fn App() -> Element {
                 find_open.set(false);
                 find_query.set(String::new());
             }
-            Command::ExportHtml => export_current(&tabs(), &editor_text(), false),
-            Command::ExportPdf => export_current(&tabs(), &editor_text(), true),
+            Command::ExportHtml => begin_export(false),
+            Command::ExportPdf => begin_export(true),
             Command::SetTheme(th) => {
                 config.write().theme = th;
                 persist();
@@ -1699,6 +1746,20 @@ pub fn App() -> Element {
                 },
             }
         }
+            if let Some(kind) = exporting() {
+                div { class: "export-progress",
+                    div { class: "export-progress-label",
+                        if kind == "pdf" {
+                            "{t(lang, \"status.export_pdf\")}"
+                        } else {
+                            "{t(lang, \"status.export_html\")}"
+                        }
+                    }
+                    div { class: "export-progress-track",
+                        div { class: "export-progress-fill" }
+                    }
+                }
+            }
     }
 }
 
@@ -2179,31 +2240,6 @@ fn wysiwyg_cmd(action: &FormatAction) -> (String, String) {
         },
         FormatAction::WrapInline { .. } => ("insertText".into(), String::new()),
     }
-}
-
-fn export_current(tabs: &TabSet, text: &str, pdf: bool) {
-    let title = tabs
-        .active_doc()
-        .map(|d| d.title("document"))
-        .unwrap_or_else(|| "document".into());
-    let stem = Path::new(&title)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "document".into());
-    let base = tabs.active_doc().and_then(|d| d.base_dir());
-    let md = text.to_string();
-    let html = standalone_html(text, &title, base);
-    spawn(async move {
-        if pdf {
-            if let Some(path) = fs::io::pick_export(&stem, "pdf", "PDF").await {
-                if crate::export::pdf::write_pdf_html(&path, &html).is_err() {
-                    let _ = crate::export::pdf::write_pdf(&path, &md, &stem);
-                }
-            }
-        } else if let Some(path) = fs::io::pick_export(&stem, "html", "HTML").await {
-            let _ = std::fs::write(&path, html);
-        }
-    });
 }
 
 fn handle_key(

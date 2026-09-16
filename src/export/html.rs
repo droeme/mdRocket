@@ -17,7 +17,7 @@ img { max-width: 100%; }
 
 pub fn standalone_html(markdown: &str, title: &str, base_dir: Option<&Path>) -> String {
     let body = markdown_to_html(markdown, base_dir);
-    let body = inline_mdasset_images(&body);
+    let body = inline_local_images(&body);
     format!(
         r#"<!DOCTYPE html>
 <html lang="de">
@@ -45,35 +45,47 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn inline_mdasset_images(html: &str) -> String {
+fn inline_local_images(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(pos) = rest.find("src=\"mdasset://") {
+    while let Some(pos) = rest.find("src=\"") {
         out.push_str(&rest[..pos]);
+        out.push_str("src=\"");
         rest = &rest[pos + 5..];
-        if let Some(end) = rest.find('"') {
-            let url = &rest[..end];
-            if let Some(data) = load_data_uri(url.trim_start_matches("mdasset://")) {
-                out.push_str("src=\"");
-                out.push_str(&data);
-                out.push('"');
-            } else {
-                out.push_str("src=\"");
-                out.push_str(url);
-                out.push('"');
-            }
-            rest = &rest[end + 1..];
-        } else {
+        let Some(end) = rest.find('"') else {
             out.push_str(rest);
-            rest = "";
+            return out;
+        };
+        let url = &rest[..end];
+        if let Some(data) = load_src_as_data(url) {
+            out.push_str(&data);
+        } else {
+            out.push_str(url);
         }
+        out.push('"');
+        rest = &rest[end + 1..];
     }
     out.push_str(rest);
     out
 }
 
-fn load_data_uri(encoded_path: &str) -> Option<String> {
-    let path = crate::markdown::render::url_to_path(encoded_path);
+fn load_src_as_data(url: &str) -> Option<String> {
+    if url.starts_with("data:") || url.starts_with("http://") || url.starts_with("https://") {
+        return None;
+    }
+    let path = if let Some(rest) = url.strip_prefix("mdasset://") {
+        crate::markdown::render::url_to_path(rest)
+    } else if let Some(rest) = url.strip_prefix("file:///") {
+        crate::markdown::render::url_to_path(rest)
+    } else if let Some(rest) = url.strip_prefix("file://") {
+        crate::markdown::render::url_to_path(rest)
+    } else {
+        std::path::PathBuf::from(url)
+    };
+    load_data_uri_from_path(&path)
+}
+
+fn load_data_uri_from_path(path: &std::path::Path) -> Option<String> {
     let bytes = std::fs::read(&path).ok()?;
     if bytes.len() > 8 * 1024 * 1024 {
         return None;
@@ -96,5 +108,12 @@ mod tests {
         assert!(html.contains("<article"));
         assert!(!html.contains("activity-bar"));
         assert!(html.contains("@page"));
+    }
+
+    #[test]
+    fn keeps_remote_images() {
+        let html = standalone_html("![x](https://example.com/a.png)", "t", None);
+        assert!(html.contains("https://example.com/a.png"), "{html}");
+        assert!(!html.contains("mdasset://"));
     }
 }
