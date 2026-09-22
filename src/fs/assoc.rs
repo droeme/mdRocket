@@ -1,4 +1,4 @@
-//! User-level Windows file icons for Markdown Rocket associations.
+//! User-level Windows file icons for mdRocket associations.
 
 const MD_ICO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/file-md.ico"));
 const TXT_ICO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/file-txt.ico"));
@@ -44,14 +44,14 @@ fn register_windows() {
     let md_s = md_ico.to_string_lossy().replace('/', "\\");
     let txt_s = txt_ico.to_string_lossy().replace('/', "\\");
     let open = format!("\"{exe_s}\" \"%1\"");
-    set_progid("MarkdownRocket.md", "Markdown-Datei", &format!("{md_s},0"), &open);
-    set_progid("MarkdownRocket.txt", "Textdatei", &format!("{txt_s},0"), &open);
+    set_progid("mdRocket.md", "Markdown-Datei", &format!("{md_s},0"), &open);
+    set_progid("mdRocket.txt", "Textdatei", &format!("{txt_s},0"), &open);
     for ext in [".md", ".markdown", ".mdown"] {
-        set_sz(&format!(r"Software\Classes\{ext}"), None, "MarkdownRocket.md");
+        set_sz(&format!(r"Software\Classes\{ext}"), None, "mdRocket.md");
     }
     set_sz(
         r"Software\Classes\.txt\OpenWithProgids",
-        Some("MarkdownRocket.txt"),
+        Some("mdRocket.txt"),
         "",
     );
     let _ = std::fs::write(stamp_path, stamp);

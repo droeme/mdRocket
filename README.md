@@ -1,4 +1,4 @@
-# Markdown Rocket
+# mdRocket
 
 Desktop-Markdown-Editor von **Thomas Wimmer**.  
 Rust + Dioxus 0.7, plattformübergreifend (Windows, macOS, Linux).
@@ -29,7 +29,7 @@ Release:
 cargo build --release
 ```
 
-Die Binärdatei liegt unter `target/release/MarkdownRocket.exe`.
+Die Binärdatei liegt unter `target/release/mdRocket.exe`.
 
 Tests:
 

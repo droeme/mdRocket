@@ -49,8 +49,8 @@ fn print_html_chromium(html: &str, dest: &Path) -> bool {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(1);
-    let html_path = tmp_dir.join(format!("markdown-rocket-{id}.html"));
-    let pdf_tmp = tmp_dir.join(format!("markdown-rocket-{id}.pdf"));
+    let html_path = tmp_dir.join(format!("mdrocket-{id}.html"));
+    let pdf_tmp = tmp_dir.join(format!("mdrocket-{id}.pdf"));
     if std::fs::write(&html_path, html).is_err() {
         return false;
     }
@@ -603,7 +603,7 @@ fn serialize_pdf(title: &str, pages: &[Page]) -> Result<Vec<u8>, String> {
     let mut info = Vec::new();
     write!(
         &mut info,
-        "<< /Title ({}) /Producer (Markdown Rocket) >>",
+        "<< /Title ({}) /Producer (mdRocket) >>",
         pdf_escape(title)
     )
     .map_err(|e| e.to_string())?;

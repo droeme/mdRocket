@@ -25,8 +25,8 @@ impl Lang {
 
 pub fn t(lang: Lang, key: &str) -> &'static str {
     match (lang, key) {
-        (Lang::De, "app.name") => "Markdown Rocket",
-        (Lang::En, "app.name") => "Markdown Rocket",
+        (Lang::De, "app.name") => "mdRocket",
+        (Lang::En, "app.name") => "mdRocket",
 
         (Lang::De, "menu.file") => "Datei",
         (Lang::En, "menu.file") => "File",
@@ -61,8 +61,8 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "cmd.delete") => "Delete",
         (Lang::De, "cmd.select_all") => "Alles auswählen",
         (Lang::En, "cmd.select_all") => "Select all",
-        (Lang::De, "cmd.readonly") => "Schreibschutz in Markdown Rocket",
-        (Lang::En, "cmd.readonly") => "Read-only in Markdown Rocket",
+        (Lang::De, "cmd.readonly") => "Schreibschutz in mdRocket",
+        (Lang::En, "cmd.readonly") => "Read-only in mdRocket",
         (Lang::De, "cmd.new_md") => "Neue Markdown-Datei",
         (Lang::En, "cmd.new_md") => "New Markdown file",
         (Lang::De, "cmd.new_txt") => "Neue Textdatei",
@@ -309,8 +309,8 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "dlg.delete") => "Delete",
         (Lang::De, "dlg.reload_title") => "Datei geändert",
         (Lang::En, "dlg.reload_title") => "File changed",
-        (Lang::De, "dlg.reload_body") => "Diese Datei wurde außerhalb von Markdown Rocket geändert. Neu laden?",
-        (Lang::En, "dlg.reload_body") => "This file was changed outside Markdown Rocket. Reload it?",
+        (Lang::De, "dlg.reload_body") => "Diese Datei wurde außerhalb von mdRocket geändert. Neu laden?",
+        (Lang::En, "dlg.reload_body") => "This file was changed outside mdRocket. Reload it?",
         (Lang::De, "dlg.reload_yes") => "Ja, neu laden",
         (Lang::En, "dlg.reload_yes") => "Yes, reload",
         (Lang::De, "dlg.reload_no") => "Nein, behalten",

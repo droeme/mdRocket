@@ -1,15 +1,15 @@
 [package]
 name = "markdown-rocket"
-version = "0.3.12"
+version = "0.3.13"
 edition = "2024"
 rust-version = "1.85"
-description = "Markdown Rocket – Desktop-Markdown-Editor"
+description = "mdRocket – Desktop-Markdown-Editor"
 authors = ["Thomas Wimmer"]
 license = "MIT"
 build = "build.rs"
 
 [[bin]]
-name = "MarkdownRocket"
+name = "mdRocket"
 path = "src/main.rs"
 
 [dependencies]

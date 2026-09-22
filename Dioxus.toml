@@ -5,18 +5,18 @@ out_dir = "dist"
 asset_dir = "assets"
 
 [web.app]
-title = "Markdown Rocket"
+title = "mdRocket"
 
 [web.watcher]
 reload_html = true
 watch_path = ["src", "assets"]
 
 [bundle]
-name = "Markdown Rocket"
+name = "mdRocket"
 icon = ["assets/branding/icon.ico"]
-identifier = "com.wimmer.markdown-rocket"
+identifier = "com.wimmer.mdrocket"
 publisher = "Thomas Wimmer"
 copyright = "Copyright (c) Thomas Wimmer"
 category = "Developer Tool"
-short_description = "Markdown Rocket"
+short_description = "mdRocket"
 long_description = "A desktop Markdown editor with live preview, split view and WYSIWYG."

@@ -87,7 +87,12 @@ impl Default for AppConfig {
 }
 
 fn config_path() -> Option<PathBuf> {
-    let dirs = directories::ProjectDirs::from("com", "wimmer", "Markdown Rocket")?;
+    let dirs = crate::version::project_dirs()?;
+    Some(dirs.config_dir().join("config.json"))
+}
+
+fn legacy_config_path() -> Option<PathBuf> {
+    let dirs = crate::version::legacy_project_dirs()?;
     Some(dirs.config_dir().join("config.json"))
 }
 
@@ -95,10 +100,15 @@ pub fn load() -> AppConfig {
     let Some(path) = config_path() else {
         return AppConfig::default();
     };
-    match std::fs::read_to_string(path) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-        Err(_) => AppConfig::default(),
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        return serde_json::from_str(&s).unwrap_or_default();
     }
+    if let Some(old) = legacy_config_path() {
+        if let Ok(s) = std::fs::read_to_string(old) {
+            return serde_json::from_str(&s).unwrap_or_default();
+        }
+    }
+    AppConfig::default()
 }
 
 pub fn save(cfg: &AppConfig) {

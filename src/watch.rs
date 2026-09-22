@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 fn ipc_port_file() -> Option<PathBuf> {
-    let dirs = directories::ProjectDirs::from("com", "wimmer", "Markdown Rocket")?;
+    let dirs = crate::version::project_dirs()?;
     Some(dirs.config_dir().join("ipc.port"))
 }
 
