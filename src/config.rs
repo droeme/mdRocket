@@ -1,7 +1,10 @@
 use crate::i18n::Lang;
 use crate::state::workspace::{SidebarMode, ViewMode};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Windows Jump List / Word / VS Code default for "recent files" menus.
+pub const RECENT_FILE_LIMIT: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Theme {
@@ -37,6 +40,8 @@ pub struct AppConfig {
     pub split_ratio: f32,
     pub last_folder: Option<PathBuf>,
     pub last_files: Vec<PathBuf>,
+    #[serde(default)]
+    pub recent_files: Vec<PathBuf>,
     #[serde(default)]
     pub window_x: Option<i32>,
     #[serde(default)]
@@ -75,6 +80,7 @@ impl Default for AppConfig {
             split_ratio: 0.5,
             last_folder: None,
             last_files: Vec::new(),
+            recent_files: Vec::new(),
             window_x: None,
             window_y: None,
             window_w: default_window_w(),
@@ -83,6 +89,24 @@ impl Default for AppConfig {
             content_width_limit: false,
             content_width_px: default_content_width(),
         }
+    }
+}
+
+impl AppConfig {
+    pub fn remember_file(&mut self, path: &Path) {
+        let path = crate::fs::io::normalize_path(path);
+        self.recent_files
+            .retain(|p| !crate::fs::io::paths_eq(p, &path));
+        self.recent_files.insert(0, path);
+        self.recent_files.truncate(RECENT_FILE_LIMIT);
+    }
+
+    pub fn recent_existing(&self) -> Vec<PathBuf> {
+        self.recent_files
+            .iter()
+            .filter(|p| p.is_file())
+            .cloned()
+            .collect()
     }
 }
 
@@ -120,5 +144,39 @@ pub fn save(cfg: &AppConfig) {
     }
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
         let _ = std::fs::write(path, json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_files_mru_dedup_and_cap() {
+        let mut c = AppConfig::default();
+        for i in 0..12 {
+            c.remember_file(Path::new(&format!("C:/notes/f{i}.md")));
+        }
+        assert_eq!(c.recent_files.len(), RECENT_FILE_LIMIT);
+        assert!(c.recent_files[0].ends_with("f11.md"));
+        assert!(c.recent_files.last().unwrap().ends_with("f2.md"));
+        c.remember_file(Path::new("C:/notes/f5.md"));
+        assert!(c.recent_files[0].ends_with("f5.md"));
+        assert_eq!(
+            c.recent_files
+                .iter()
+                .filter(|p| p.ends_with("f5.md"))
+                .count(),
+            1
+        );
+        assert_eq!(c.recent_files.len(), RECENT_FILE_LIMIT);
+        c.remember_file(Path::new("C:/NOTES/F5.MD"));
+        assert_eq!(
+            c.recent_files
+                .iter()
+                .filter(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("f5.md")))
+                .count(),
+            1
+        );
     }
 }

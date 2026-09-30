@@ -93,12 +93,23 @@ pub fn App() -> Element {
                 }
             }
         }
+        if cfg.recent_files.is_empty() {
+            for p in &cfg.last_files {
+                if p.is_file() {
+                    config.with_mut(|c| c.remember_file(p));
+                }
+            }
+        }
         for p in crate::startup_files() {
             if p.is_file() {
                 if let Ok(text) = fs::io::read_text(p) {
                     t.open_path(p, text);
+                    config.with_mut(|c| c.remember_file(p));
                 }
             }
+        }
+        if config().recent_files != cfg.recent_files {
+            config::save(&config());
         }
         if let Some(doc) = t.active_doc() {
             active_id.set(Some(doc.id));
@@ -255,6 +266,7 @@ pub fn App() -> Element {
                 d.orphaned = false;
             }
         });
+        config.with_mut(|c| c.remember_file(&path));
         persist();
         crate::watch::ignore_path(path.clone(), 2500);
         publish_open_stamps(&tabs());
@@ -465,6 +477,8 @@ pub fn App() -> Element {
     let mut open_path = move |path: PathBuf| {
         let path = fs::io::normalize_path(&path);
         if let Some(id) = tabs().id_for_path(&path) {
+            config.with_mut(|c| c.remember_file(&path));
+            persist();
             if active_id() != Some(id) {
                 flush_editor_to_tab();
                 tabs.write().activate(id);
@@ -476,6 +490,7 @@ pub fn App() -> Element {
         if let Ok(text) = fs::io::read_text(&path) {
             let id = tabs.write().open_path(&path, text);
             load_tab_into_editor(id);
+            config.with_mut(|c| c.remember_file(&path));
             persist();
             publish_open_stamps(&tabs());
         }
@@ -1297,6 +1312,7 @@ pub fn App() -> Element {
                         outline,
                         search_query: search_query(),
                         search_hits: search_hits(),
+                        recent_files: config().recent_existing(),
                         on_cmd,
                         on_open_path: move |p| open_path(p),
                         on_toggle_dir: move |p: PathBuf| {

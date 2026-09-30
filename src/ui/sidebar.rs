@@ -1,4 +1,5 @@
 use crate::commands::Command;
+use crate::fs::io::display_path;
 use crate::fs::search::SearchHit;
 use crate::fs::tree::{self as tree, FsNode};
 use crate::i18n::{t, Lang};
@@ -16,6 +17,7 @@ pub fn Sidebar(
     outline: Vec<OutlineNode>,
     search_query: String,
     search_hits: Vec<SearchHit>,
+    recent_files: Vec<PathBuf>,
     on_cmd: EventHandler<Command>,
     on_open_path: EventHandler<PathBuf>,
     on_toggle_dir: EventHandler<PathBuf>,
@@ -29,19 +31,37 @@ pub fn Sidebar(
         SidebarMode::Outline => t(lang, "view.outline"),
         SidebarMode::Search => t(lang, "view.search"),
     };
+    let mut recents_at = use_signal(|| None::<(f64, f64)>);
     rsx! {
         div { class: "sidebar",
             div { class: "sidebar-header",
                 span { "{title}" }
                 if mode == SidebarMode::Files {
-                    div { class: "header-actions",
+                    div {
+                        class: "header-actions",
+                        onclick: move |e| e.stop_propagation(),
                         button { class: "folder-btn", title: t(lang, "files.refresh"),
                             onclick: move |_| on_cmd.call(Command::RefreshFolder),
                             "↻"
                         }
-                        button { class: "folder-btn", title: t(lang, "cmd.open_folder"),
+                        button { class: "folder-btn", title: t(lang, "files.open_folder"),
                             onclick: move |_| on_cmd.call(Command::OpenFolder),
                             "📁"
+                        }
+                        button {
+                            class: "folder-btn",
+                            title: t(lang, "files.recent"),
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                if recents_at().is_some() {
+                                    recents_at.set(None);
+                                    return;
+                                }
+                                let c = e.client_coordinates();
+                                let el = e.element_coordinates();
+                                recents_at.set(Some((c.x - el.x, c.y - el.y + 22.0)));
+                            },
+                            "▾"
                         }
                     }
                 }
@@ -50,6 +70,16 @@ pub fn Sidebar(
                         onclick: move |_| on_clear_search.call(()),
                         "{t(lang, \"search.clear\")}"
                     }
+                }
+            }
+            if let Some((x, y)) = recents_at() {
+                RecentsMenu {
+                    lang,
+                    x,
+                    y,
+                    files: recent_files.clone(),
+                    on_open_path,
+                    on_close: move |_| recents_at.set(None),
                 }
             }
             div { class: "sidebar-body",
@@ -81,6 +111,62 @@ pub fn Sidebar(
                             on_open_hit,
                         }
                     },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RecentsMenu(
+    lang: Lang,
+    x: f64,
+    y: f64,
+    files: Vec<PathBuf>,
+    on_open_path: EventHandler<PathBuf>,
+    on_close: EventHandler<()>,
+) -> Element {
+    rsx! {
+        div {
+            class: "tab-menu-backdrop",
+            onclick: move |e| {
+                e.stop_propagation();
+                on_close.call(());
+            },
+        }
+        div {
+            class: "tab-menu recents-menu",
+            style: "left: {x}px; top: {y}px;",
+            onclick: move |e| e.stop_propagation(),
+            if files.is_empty() {
+                div { class: "recents-empty", "{t(lang, \"files.recent_empty\")}" }
+            } else {
+                for path in files.into_iter() {
+                    {
+                        let open = path.clone();
+                        let full = display_path(&path);
+                        let name = path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| full.clone());
+                        let dir = path
+                            .parent()
+                            .map(display_path)
+                            .unwrap_or_default();
+                        rsx! {
+                            button {
+                                title: "{full}",
+                                onclick: move |_| {
+                                    on_open_path.call(open.clone());
+                                    on_close.call(());
+                                },
+                                span { class: "recents-name", "{name}" }
+                                if !dir.is_empty() {
+                                    span { class: "recents-dir", "{dir}" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
