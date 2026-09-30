@@ -501,7 +501,6 @@ button:disabled { opacity: 0.45; cursor: default; }
   width: 100%;
   max-width: var(--content-max, none);
   margin: 0 auto;
-  padding: 48px 40px;
   text-align: left;
   outline: none;
   min-height: 100%;
@@ -596,7 +595,17 @@ mark.search-hl {
 .md-body h1, .md-body h2, .md-body h3,
 .md-body h4, .md-body h5, .md-body h6 {
   color: var(--heading);
+  font-weight: 700;
 }
+.md-body h1 { font-size: 2em; margin: 0.67em 0; }
+.md-body h2 { font-size: 1.5em; margin: 0.83em 0; }
+.md-body h3 { font-size: 1.17em; margin: 1em 0; }
+.md-body h4 { font-size: 1em; margin: 1.33em 0; }
+.md-body h5 { font-size: 0.83em; margin: 1.67em 0; }
+.md-body h6 { font-size: 0.75em; margin: 2.33em 0; }
+.md-body p { margin: 1em 0; }
+.md-body ul, .md-body ol { margin: 1em 0; padding-left: 2em; }
+.md-body table { margin: 1em 0; }
 .md-body a { color: var(--accent); }
 .md-body code {
   font-family: var(--font-mono);
@@ -625,7 +634,7 @@ mark.search-hl {
 .wysiwyg-pane .md-body {
   outline: none;
   min-height: 100%;
-  white-space: pre-wrap;
+  white-space: normal;
 }
 
 .statusbar {

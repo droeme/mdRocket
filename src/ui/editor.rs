@@ -446,10 +446,19 @@ pub async fn scroll_search_mark(view: &str, index: usize) {
     let _ = eval.send(serde_json::json!({ "view": view, "index": index }));
 }
 
+pub async fn wysiwyg_setup() {
+    let _ = document::eval(
+        r#"
+        try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) {}
+        "#,
+    );
+}
+
 pub async fn wysiwyg_exec(cmd: &str, val: &str) {
     let eval = document::eval(
         r#"
         const p = await dioxus.recv();
+        try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) {}
         const el = document.querySelector('.wysiwyg-pane .md-body');
         if (el) { try { el.focus(); } catch (e) {} }
         const arg = (p.val === undefined || p.val === "") ? null : p.val;

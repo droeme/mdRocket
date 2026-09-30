@@ -39,6 +39,11 @@ pub fn WysiwygPane(
                 contenteditable: if editable { "true" } else { "false" },
                 spellcheck: "true",
                 dangerous_inner_html: "{html}",
+                onmounted: move |_| {
+                    spawn(async {
+                        crate::ui::editor::wysiwyg_setup().await;
+                    });
+                },
                 oninput: move |_| on_input.call(()),
             }
             if let Some((x, y)) = menu() {

@@ -1,11 +1,13 @@
 const U_OPEN: &str = "\u{E000}U\u{E001}";
 const U_CLOSE: &str = "\u{E000}/U\u{E001}";
 const SP: &str = "\u{E002}";
+const TBL_L: char = '\u{E010}';
+const TBL_R: char = '\u{E011}';
 
 pub fn html_to_markdown(html: &str) -> String {
-    let with_tables = html_tables_to_gfm(html);
+    let (without_tables, tables) = extract_tables(html);
     let protected = protect_text_spaces(
-        &with_tables
+        &without_tables
             .replace("<u>", U_OPEN)
             .replace("</u>", U_CLOSE)
             .replace("<U>", U_OPEN)
@@ -13,13 +15,18 @@ pub fn html_to_markdown(html: &str) -> String {
             .replace("&nbsp;", SP)
             .replace('\u{00A0}', SP),
     );
-    let md = match htmd::convert(&protected) {
-        Ok(md) => canonicalize(&md),
-        Err(_) => canonicalize(&protected),
+    let converted = match htmd::convert(&protected) {
+        Ok(md) => md,
+        Err(_) => protected,
     };
-    md.replace(U_OPEN, "<u>")
-        .replace(U_CLOSE, "</u>")
-        .replace(SP, " ")
+    let restored = restore_tables(
+        &converted
+            .replace(U_OPEN, "<u>")
+            .replace(U_CLOSE, "</u>")
+            .replace(SP, " "),
+        &tables,
+    );
+    canonicalize(&restored)
 }
 
 /// Keep typed spaces through htmd (it otherwise collapses them).
@@ -43,33 +50,80 @@ fn protect_text_spaces(html: &str) -> String {
     out
 }
 
-fn html_tables_to_gfm(html: &str) -> String {
+fn table_placeholder(i: usize) -> String {
+    format!("<p>{TBL_L}TBL{i}{TBL_R}</p>")
+}
+
+fn table_placeholder_text(i: usize) -> String {
+    format!("{TBL_L}TBL{i}{TBL_R}")
+}
+
+/// Pull HTML tables out before htmd so GFM row breaks are not collapsed into spaces.
+fn extract_tables(html: &str) -> (String, Vec<String>) {
     let lower = html.to_ascii_lowercase();
     let mut out = String::new();
+    let mut tables = Vec::new();
     let mut pos = 0usize;
-    while let Some(rel) = lower[pos..].find("<table") {
+    while let Some(rel) = find_tag(&lower[pos..], "table") {
         let start = pos + rel;
         out.push_str(&html[pos..start]);
         let rest_l = &lower[start..];
         let Some(end_rel) = rest_l.find("</table>") else {
             out.push_str(&html[start..]);
-            return out;
+            return (out, tables);
         };
         let end = start + end_rel + "</table>".len();
-        out.push('\n');
-        out.push_str(&table_html_to_gfm(&html[start..end]));
-        out.push('\n');
+        let gfm = table_html_to_gfm(&html[start..end]);
+        if gfm.is_empty() {
+            out.push_str(&html[start..end]);
+        } else {
+            out.push_str(&table_placeholder(tables.len()));
+            tables.push(gfm);
+        }
         pos = end;
     }
     out.push_str(&html[pos..]);
+    (out, tables)
+}
+
+fn restore_tables(md: &str, tables: &[String]) -> String {
+    let mut out = md.to_string();
+    for (i, gfm) in tables.iter().enumerate() {
+        let ph = table_placeholder_text(i);
+        if let Some(at) = out.find(&ph) {
+            let mut block = String::new();
+            block.push('\n');
+            block.push_str(gfm);
+            block.push('\n');
+            out.replace_range(at..at + ph.len(), &block);
+        }
+    }
     out
+}
+
+fn find_tag(lower: &str, name: &str) -> Option<usize> {
+    let mut i = 0usize;
+    let prefix = format!("<{name}");
+    while let Some(rel) = lower[i..].find(&prefix) {
+        let abs = i + rel;
+        let after = abs + prefix.len();
+        if tag_name_ended(lower.as_bytes().get(after).copied()) {
+            return Some(abs);
+        }
+        i = after;
+    }
+    None
+}
+
+fn tag_name_ended(c: Option<u8>) -> bool {
+    matches!(c, Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>') | None)
 }
 
 fn table_html_to_gfm(table: &str) -> String {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let lower = table.to_ascii_lowercase();
     let mut search = 0usize;
-    while let Some(tr_rel) = lower[search..].find("<tr") {
+    while let Some(tr_rel) = find_tag(&lower[search..], "tr") {
         let tr_start = search + tr_rel;
         let after = &lower[tr_start..];
         let Some(tr_end_rel) = after.find("</tr>") else {
@@ -121,8 +175,8 @@ fn table_cells(tr: &str) -> Vec<String> {
     let mut i = 0usize;
     loop {
         let rest = &lower[i..];
-        let th = rest.find("<th");
-        let td = rest.find("<td");
+        let th = find_tag(rest, "th");
+        let td = find_tag(rest, "td");
         let next = match (th, td) {
             (Some(a), Some(b)) => a.min(b),
             (Some(a), None) => a,
@@ -130,7 +184,7 @@ fn table_cells(tr: &str) -> Vec<String> {
             (None, None) => break,
         };
         let abs = i + next;
-        let is_th = lower[abs..].starts_with("<th");
+        let is_th = find_tag(&lower[abs..], "th") == Some(0);
         let tag_end_name = if is_th { "</th>" } else { "</td>" };
         let gt = match lower[abs..].find('>') {
             Some(g) => abs + g + 1,
@@ -411,5 +465,44 @@ mod tests {
         assert!(md.contains("| A | B |") || md.contains("| A |"), "{md}");
         assert!(md.contains("---"), "{md}");
         assert!(md.contains("| 1 |") || md.contains("| 1 | 2 |"), "{md}");
+        let lines: Vec<&str> = md.lines().filter(|l| l.contains('|')).collect();
+        assert!(lines.len() >= 3, "table rows must stay on their own lines: {md:?}");
+    }
+
+    #[test]
+    fn empty_wysiwyg_table_keeps_shape() {
+        let html = crate::markdown::wrap::table_html(3, 4);
+        let md = html_to_markdown(&html);
+        let rows: Vec<&str> = md.lines().filter(|l| l.contains('|')).collect();
+        assert_eq!(rows.len(), 4, "{md:?}");
+        assert_eq!(rows[0].matches('|').count(), 5, "{md:?}");
+        assert!(rows[1].contains("---"), "{md:?}");
+        assert!(
+            !md.contains("|  |  |  |  | | ---"),
+            "row breaks must not collapse: {md:?}"
+        );
+    }
+
+    #[test]
+    fn pretty_printed_table_and_thead_are_not_extra_cells() {
+        let html = "<table>\n<thead>\n<tr>\n<th>A</th><th>B</th><th>C</th><th>D</th>\n</tr>\n</thead>\n<tbody>\n<tr><td>1</td><td>2</td><td>3</td><td>4</td></tr>\n<tr><td>5</td><td>6</td><td>7</td><td>8</td></tr>\n</tbody>\n</table>";
+        let md = html_to_markdown(html);
+        let header = md.lines().find(|l| l.contains('|') && !l.contains("---")).unwrap();
+        assert_eq!(header.matches('|').count(), 5, "{md:?}");
+        assert!(md.contains("| A | B | C | D |"), "{md:?}");
+        assert!(md.contains("| 1 | 2 | 3 | 4 |"), "{md:?}");
+        assert!(md.contains("| 5 | 6 | 7 | 8 |"), "{md:?}");
+    }
+
+    #[test]
+    fn table_survives_html_roundtrip() {
+        let src = "| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n| x | y | z | w |";
+        let html = crate::markdown::render::markdown_to_html(src, None);
+        let md = html_to_markdown(&html);
+        assert!(md.contains("| A | B | C | D |"), "{md:?}\nhtml={html}");
+        assert!(md.contains("| 1 | 2 | 3 | 4 |"), "{md:?}");
+        assert!(md.contains("| x | y | z | w |"), "{md:?}");
+        let rows: Vec<&str> = md.lines().filter(|l| l.contains('|')).collect();
+        assert_eq!(rows.len(), 4, "{md:?}");
     }
 }
