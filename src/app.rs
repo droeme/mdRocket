@@ -2389,9 +2389,6 @@ fn handle_key(
             prefix: "~~",
             suffix: "~~",
         })),
-        ("x", false, false) => Some(Command::Cut),
-        ("c", false, false) => Some(Command::Copy),
-        ("v", false, false) => Some(Command::Paste),
         ("a", false, false) => Some(Command::SelectAll),
         _ => None,
     };

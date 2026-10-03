@@ -44,6 +44,10 @@ pub fn WysiwygPane(
                         crate::ui::editor::wysiwyg_setup().await;
                     });
                 },
+                onpaste: move |e| {
+                    e.prevent_default();
+                    e.stop_propagation();
+                },
                 oninput: move |_| on_input.call(()),
             }
             if let Some((x, y)) = menu() {

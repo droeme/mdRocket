@@ -452,6 +452,54 @@ pub async fn wysiwyg_setup() {
         try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) {}
         "#,
     );
+    spawn(run_wysiwyg_paste_hook());
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ClipboardBits {
+    #[serde(default)]
+    html: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    kind: String,
+}
+
+async fn run_wysiwyg_paste_hook() {
+    let mut eval = document::eval(
+        r#"
+        if (window.__mdPasteStop) { try { window.__mdPasteStop(); } catch (e) {} }
+        const el = document.querySelector('.wysiwyg-pane .md-body');
+        if (!el) { return; }
+        await new Promise((resolve) => {
+            window.__mdPasteStop = resolve;
+            el.addEventListener('paste', (e) => {
+                if (el.getAttribute('contenteditable') === 'false') return;
+                e.preventDefault();
+                e.stopPropagation();
+                const cd = e.clipboardData;
+                dioxus.send({
+                    html: cd ? (cd.getData('text/html') || '') : '',
+                    text: cd ? (cd.getData('text/plain') || '') : ''
+                });
+            });
+        });
+        "#,
+    );
+    loop {
+        let Ok(bits) = eval.recv::<ClipboardBits>().await else {
+            break;
+        };
+        apply_wysiwyg_clipboard(&bits.html, &bits.text).await;
+    }
+}
+
+async fn apply_wysiwyg_clipboard(html: &str, text: &str) {
+    let insert = crate::markdown::clipboard::to_wysiwyg_html(html, text);
+    if insert.is_empty() {
+        return;
+    }
+    wysiwyg_exec("insertHTML", &insert).await;
 }
 
 pub async fn wysiwyg_exec(cmd: &str, val: &str) {
@@ -595,17 +643,105 @@ pub async fn clipboard_exec(cmd: &str) {
         const cmd = await dioxus.recv();
         const wys = document.querySelector('.wysiwyg-pane .md-body');
         const ta = document.getElementById('source-input');
-        if (wys && wys.offsetParent !== null) {
-            try { wys.focus(); } catch (e) {}
-        } else if (ta) {
-            try { ta.focus(); } catch (e) {}
+        const wysOn = !!(wys && wys.offsetParent !== null);
+        if (wysOn) { try { wys.focus(); } catch (e) {} }
+        else if (ta) { try { ta.focus(); } catch (e) {} }
+
+        const selectedSource = () => {
+            if (!ta) return '';
+            const a = ta.selectionStart ?? 0;
+            const b = ta.selectionEnd ?? a;
+            return ta.value.slice(a, b);
+        };
+        const replaceSource = (next) => {
+            if (!ta) return;
+            const a = ta.selectionStart ?? 0;
+            const b = ta.selectionEnd ?? a;
+            const v = ta.value;
+            ta.value = v.slice(0, a) + next + v.slice(b);
+            const n = a + next.length;
+            ta.setSelectionRange(n, n);
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+
+        if (cmd === 'paste') {
+            let html = '';
+            let text = '';
+            try {
+                if (navigator.clipboard && navigator.clipboard.read) {
+                    const items = await navigator.clipboard.read();
+                    for (const item of items) {
+                        if (!html && item.types.includes('text/html')) {
+                            html = await (await item.getType('text/html')).text();
+                        }
+                        if (!text && item.types.includes('text/plain')) {
+                            text = await (await item.getType('text/plain')).text();
+                        }
+                    }
+                }
+            } catch (e) {}
+            if (!text) {
+                try { text = await navigator.clipboard.readText(); } catch (e) {}
+            }
+            if (wysOn) {
+                dioxus.send({ kind: 'wysiwyg', html, text });
+                return;
+            }
+            replaceSource(text || '');
+            dioxus.send({ kind: 'source', html: '', text: text || '' });
+            return;
         }
+
+        if (cmd === 'copy' || cmd === 'cut') {
+            if (wysOn) {
+                try { document.execCommand(cmd); } catch (e) {}
+                const sel = (window.getSelection && window.getSelection().toString()) || '';
+                if (sel && navigator.clipboard && navigator.clipboard.writeText) {
+                    try { await navigator.clipboard.writeText(sel); } catch (e) {}
+                }
+                dioxus.send({ kind: 'wysiwyg' });
+                return;
+            }
+            const sel = selectedSource();
+            if (sel && navigator.clipboard && navigator.clipboard.writeText) {
+                try { await navigator.clipboard.writeText(sel); } catch (e) {}
+            } else {
+                try { document.execCommand(cmd); } catch (e) {}
+            }
+            if (cmd === 'cut') replaceSource('');
+            dioxus.send({ kind: 'source' });
+            return;
+        }
+
+        if (cmd === 'selectAll') {
+            if (wysOn) {
+                try { document.execCommand('selectAll'); } catch (e) {}
+            } else if (ta) {
+                ta.select();
+            }
+            dioxus.send({ kind: 'ok' });
+            return;
+        }
+
+        if (cmd === 'delete') {
+            if (wysOn) {
+                try { document.execCommand('delete'); } catch (e) {}
+            } else {
+                replaceSource('');
+            }
+            dioxus.send({ kind: 'ok' });
+            return;
+        }
+
         try { document.execCommand(cmd, false, null); } catch (e) {}
-        dioxus.send(true);
+        dioxus.send({ kind: 'ok' });
         "#,
     );
     let _ = eval.send(cmd);
-    let _ = eval.recv::<bool>().await;
+    let bits = eval.recv::<ClipboardBits>().await.unwrap_or_default();
+    if cmd == "paste" && bits.kind == "wysiwyg" {
+        apply_wysiwyg_clipboard(&bits.html, &bits.text).await;
+    }
 }
 
 pub async fn tab_in_wysiwyg_table(shift: bool) -> bool {
