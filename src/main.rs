@@ -14,7 +14,7 @@ mod ui;
 mod version;
 mod watch;
 
-use crate::markdown::render::path_from_mdasset_request;
+use crate::markdown::render::path_from_mdasset_request_parts;
 use dioxus::desktop::tao::dpi::{LogicalSize, PhysicalPosition};
 use dioxus::desktop::tao::window::{Icon, Theme};
 use dioxus::desktop::{Config, WindowBuilder, WindowCloseBehaviour};
@@ -171,7 +171,11 @@ fn serve_mdasset(
 ) -> dioxus::desktop::wry::http::Response<Cow<'static, [u8]>> {
     use dioxus::desktop::wry::http::{header, Response, StatusCode};
 
-    let path = path_from_mdasset_request(request.uri().host(), request.uri().path());
+    let path = path_from_mdasset_request_parts(
+        request.uri().host(),
+        request.uri().path(),
+        request.uri().query(),
+    );
     let body = stdfs::read(&path).unwrap_or_default();
     let mime = mime_guess::from_path(&path)
         .first_or_octet_stream()

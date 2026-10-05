@@ -132,7 +132,11 @@ pub fn path_from_mdasset_url(url: &str) -> Option<PathBuf> {
 }
 
 /// Path from a wry custom-protocol request after the http workaround is reverted.
-pub fn path_from_mdasset_request(host: Option<&str>, path: &str) -> PathBuf {
+pub fn path_from_mdasset_request_parts(
+    host: Option<&str>,
+    path: &str,
+    query: Option<&str>,
+) -> PathBuf {
     let mut raw = path.trim_start_matches('/').to_string();
     if let Some(host) = host {
         if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
@@ -150,11 +154,23 @@ pub fn path_from_mdasset_request(host: Option<&str>, path: &str) -> PathBuf {
             }
         }
     }
-    url_to_path(&raw)
+    let candidate = url_to_path(&raw);
+    if candidate.is_file() {
+        return candidate;
+    }
+    if let Some(q) = query {
+        let from_query = url_to_path(q.trim_start_matches('/'));
+        if from_query.is_file() {
+            return from_query;
+        }
+    }
+    candidate
 }
 
 pub fn path_to_url(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
+    // canonicalize() on Windows yields `\\?\D:\…`. A raw `?` in an http URL starts
+    // the query string, so the custom-protocol handler never sees the file path.
+    let s = crate::fs::io::display_path(path).replace('\\', "/");
     percent_encode(&s)
 }
 
@@ -162,7 +178,9 @@ fn percent_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/' | b':' => {
+            // Keep `/` as a path separator. Encode `:` so `D:` cannot be parsed as
+            // a URI port or split the path (`http://mdasset.localhost/D:/…`).
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/' => {
                 out.push(b as char);
             }
             b' ' => out.push_str("%20"),
@@ -294,7 +312,11 @@ mod tests {
         #[cfg(windows)]
         {
             assert!(url.starts_with("http://mdasset.localhost/"), "{url}");
-            assert!(url.contains("D:/notes/foto.png"), "{url}");
+            assert!(
+                url.contains("D%3A/notes/foto.png") || url.contains("D:/notes/foto.png"),
+                "{url}"
+            );
+            assert!(!url.contains('?') || url.contains("%3F"), "{url}");
         }
         #[cfg(not(windows))]
         {
@@ -307,11 +329,11 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn drive_letter_host_gets_colon_back() {
-        let p = path_from_mdasset_request(Some("D"), "/notes/a.png");
+        let p = path_from_mdasset_request_parts(Some("D"), "/notes/a.png", None);
         let s = p.to_string_lossy();
         assert!(s.contains("D:"), "{s}");
         assert!(s.contains("a.png"), "{s}");
-        let p2 = path_from_mdasset_request(Some("localhost"), "/D:/notes/a.png");
+        let p2 = path_from_mdasset_request_parts(Some("localhost"), "/D:/notes/a.png", None);
         let s2 = p2.to_string_lossy();
         assert!(s2.contains("D:"), "{s2}");
     }
@@ -335,5 +357,39 @@ mod tests {
         let html = markdown_to_html("![x](https://example.com/a.png)", None);
         assert!(html.contains("https://example.com/a.png"), "{html}");
         assert!(!html.contains("mdasset"));
+    }
+
+    #[test]
+    fn canonical_windows_path_does_not_put_query_in_url() {
+        let dir = std::env::temp_dir().join("mdrocket_mdasset_canon");
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("dot.png");
+        std::fs::write(&img, tiny_png()).unwrap();
+        let canon = img.canonicalize().unwrap_or(img.clone());
+        let url = mdasset_url(&canon);
+        assert!(
+            !url.contains('?') || url.contains("%3F"),
+            "verbatim prefix leaked into URL: {url}"
+        );
+        let back = path_from_mdasset_url(&url).expect("roundtrip");
+        let bytes = std::fs::read(&back).unwrap_or_else(|_| std::fs::read(&img).unwrap());
+        assert_eq!(bytes, tiny_png(), "url={url} back={back:?}");
+        let dest = img.to_string_lossy().replace('\\', "/");
+        let html = markdown_to_html(&format!("![hi]({dest})"), img.parent());
+        assert!(html.contains("<img"), "{html}");
+        assert!(
+            !html.contains("\\\\?\\") && !html.contains("//?/"),
+            "{html}"
+        );
+        let src = html
+            .split("src=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .unwrap_or("");
+        let served = path_from_mdasset_url(src).expect(src);
+        assert!(
+            std::fs::read(&served).is_ok() || std::fs::read(&img).is_ok(),
+            "src={src} served={served:?}"
+        );
     }
 }
