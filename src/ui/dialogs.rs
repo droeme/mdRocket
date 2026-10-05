@@ -19,6 +19,34 @@ pub enum Dialog {
     ContentWidth { limit: bool, px: u32 },
 }
 
+impl Dialog {
+    pub fn is_file_insert(&self) -> bool {
+        matches!(self, Self::InsertImage { .. } | Self::InsertPath { .. })
+    }
+
+    pub fn for_dropped_files(paths: &[std::path::PathBuf]) -> Self {
+        if let Some(p) = paths.iter().find(|p| crate::fs::tree::is_image(p)) {
+            let alt = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return Self::InsertImage {
+                selected: alt,
+                src: p.to_string_lossy().into_owned(),
+            };
+        }
+        if let Some(p) = paths.first() {
+            return Self::InsertPath {
+                src: p.to_string_lossy().into_owned(),
+            };
+        }
+        Self::InsertImage {
+            selected: String::new(),
+            src: String::new(),
+        }
+    }
+}
+
 #[component]
 pub fn DialogHost(
     dialog: Option<Dialog>,
@@ -48,7 +76,10 @@ pub fn DialogHost(
         _ => None,
     };
     rsx! {
-        div { class: "modal-backdrop", onclick: move |_| {
+        div { class: "modal-backdrop",
+            ondragenter: move |e| e.prevent_default(),
+            ondragover: move |e| e.prevent_default(),
+            onclick: move |_| {
             match backdrop_keep {
                 Some((id, true)) => on_keep_gone.call(id),
                 Some((id, false)) => on_keep_external.call(id),
@@ -237,6 +268,22 @@ fn ImageGrabber(
         div {
             class: "modal image-grabber",
             onclick: move |e| e.stop_propagation(),
+            ondragenter: move |e| e.prevent_default(),
+            ondragover: move |e| e.prevent_default(),
+            ondrop: move |e| {
+                e.prevent_default();
+                e.stop_propagation();
+                if let Some(p) = crate::ui::drop::first_dropped_path(&e) {
+                    if crate::fs::tree::is_image(&p) {
+                        if alt().is_empty() {
+                            if let Some(stem) = p.file_stem() {
+                                alt.set(stem.to_string_lossy().into_owned());
+                            }
+                        }
+                        src.set(p.to_string_lossy().into_owned());
+                    }
+                }
+            },
             h2 { "{t(lang, \"dlg.image_title\")}" }
             div {
                 class: "drop-zone",
@@ -317,6 +364,15 @@ fn PathGrabber(
         div {
             class: "modal image-grabber",
             onclick: move |e| e.stop_propagation(),
+            ondragenter: move |e| e.prevent_default(),
+            ondragover: move |e| e.prevent_default(),
+            ondrop: move |e| {
+                e.prevent_default();
+                e.stop_propagation();
+                if let Some(p) = crate::ui::drop::first_dropped_path(&e) {
+                    src.set(p.to_string_lossy().into_owned());
+                }
+            },
             h2 { "{t(lang, \"dlg.path_title\")}" }
             div {
                 class: "drop-zone",
@@ -522,6 +578,44 @@ fn WidthPrompt(
                     "{t(lang, \"dlg.close\")}"
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn dropped_image_opens_image_dialog() {
+        let p = PathBuf::from(r"D:\fotos\katze.png");
+        match Dialog::for_dropped_files(&[p]) {
+            Dialog::InsertImage { selected, src } => {
+                assert_eq!(selected, "katze");
+                assert!(src.ends_with("katze.png"), "{src}");
+            }
+            _ => panic!("expected InsertImage"),
+        }
+    }
+
+    #[test]
+    fn dropped_other_file_opens_path_dialog() {
+        let p = PathBuf::from(r"D:\docs\vertrag.pdf");
+        match Dialog::for_dropped_files(&[p]) {
+            Dialog::InsertPath { src } => assert!(src.ends_with("vertrag.pdf"), "{src}"),
+            _ => panic!("expected InsertPath"),
+        }
+    }
+
+    #[test]
+    fn empty_drop_opens_empty_image_dialog() {
+        match Dialog::for_dropped_files(&[]) {
+            Dialog::InsertImage { selected, src } => {
+                assert!(selected.is_empty());
+                assert!(src.is_empty());
+            }
+            _ => panic!("expected empty InsertImage"),
         }
     }
 }

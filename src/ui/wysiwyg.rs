@@ -24,6 +24,11 @@ pub fn WysiwygPane(
                 let c = e.client_coordinates();
                 menu.set(Some((c.x, c.y)));
             },
+            ondragenter: move |e| {
+                e.prevent_default();
+                e.stop_propagation();
+                on_drag_over.call(e);
+            },
             ondragover: move |e| {
                 e.prevent_default();
                 e.stop_propagation();

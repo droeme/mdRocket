@@ -1473,7 +1473,17 @@ pub fn App() -> Element {
                         if w.view_mode != ViewMode::Wysiwyg {
                             div {
                                 class: "source-pane",
-                                ondragenter: move |e| e.prevent_default(),
+                                ondragenter: move |e| {
+                                    e.prevent_default();
+                                    e.stop_propagation();
+                                    maybe_open_insert_on_hover(
+                                        &e,
+                                        dialog,
+                                        saved_snap,
+                                        readonly,
+                                        active_id().is_some(),
+                                    );
+                                },
                                 ondragover: move |e| {
                                     e.prevent_default();
                                     e.stop_propagation();
@@ -1481,6 +1491,13 @@ pub fn App() -> Element {
                                     spawn(async move {
                                         ui::editor::update_drop_caret(c.x, c.y).await;
                                     });
+                                    maybe_open_insert_on_hover(
+                                        &e,
+                                        dialog,
+                                        saved_snap,
+                                        readonly,
+                                        active_id().is_some(),
+                                    );
                                 },
                                 ondragleave: move |_| {
                                     spawn(async { ui::editor::hide_drop_caret().await; });
@@ -1549,6 +1566,13 @@ pub fn App() -> Element {
                                     spawn(async move {
                                         ui::editor::update_drop_caret(c.x, c.y).await;
                                     });
+                                    maybe_open_insert_on_hover(
+                                        &e,
+                                        dialog,
+                                        saved_snap,
+                                        readonly,
+                                        active_id().is_some(),
+                                    );
                                 },
                                 on_drop_files: move |e: DragEvent| {
                                     handle_editor_drop(e, open_path, dialog, saved_snap, readonly);
@@ -1937,36 +1961,48 @@ fn handle_editor_drop(
     open_drop_insert_dialog(other, dialog, saved_snap);
 }
 
+fn maybe_open_insert_on_hover(
+    e: &DragEvent,
+    dialog: Signal<Option<Dialog>>,
+    saved_snap: Signal<Option<ui::editor::SourceSnapshot>>,
+    readonly: bool,
+    has_tab: bool,
+) {
+    if readonly || !has_tab {
+        return;
+    }
+    if dialog().is_some_and(|d| !d.is_file_insert()) {
+        return;
+    }
+    let paths = ui::drop::dropped_paths(e);
+    let (notes, other) = ui::drop::split_editable(paths);
+    if !other.is_empty() {
+        open_drop_insert_dialog(other, dialog, saved_snap);
+        return;
+    }
+    if !notes.is_empty() {
+        return;
+    }
+    if dialog().is_none() && ui::drop::looks_like_file_drag(e) {
+        open_drop_insert_dialog(Vec::new(), dialog, saved_snap);
+    }
+}
+
 fn open_drop_insert_dialog(
     paths: Vec<PathBuf>,
     mut dialog: Signal<Option<Dialog>>,
     mut saved_snap: Signal<Option<ui::editor::SourceSnapshot>>,
 ) {
+    let dlg = Dialog::for_dropped_files(&paths);
+    if dialog() == Some(dlg.clone()) {
+        return;
+    }
+    dialog.set(Some(dlg));
     spawn(async move {
         let snap = ui::editor::read_source_snapshot().await;
         saved_snap.set(Some(snap));
         ui::editor::hide_drop_caret().await;
-        if let Some(dlg) = dialog_for_dropped_files(&paths) {
-            dialog.set(Some(dlg));
-        }
     });
-}
-
-fn dialog_for_dropped_files(paths: &[PathBuf]) -> Option<Dialog> {
-    if let Some(p) = paths.iter().find(|p| crate::fs::tree::is_image(p)) {
-        let alt = p
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        return Some(Dialog::InsertImage {
-            selected: alt,
-            src: p.to_string_lossy().into_owned(),
-        });
-    }
-    let p = paths.first()?;
-    Some(Dialog::InsertPath {
-        src: p.to_string_lossy().into_owned(),
-    })
 }
 
 fn apply_path_insert(

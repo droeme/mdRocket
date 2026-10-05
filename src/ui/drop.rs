@@ -48,6 +48,15 @@ pub fn split_editable(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (notes, other)
 }
 
+pub fn looks_like_file_drag(e: &DragEvent) -> bool {
+    !dropped_paths(e).is_empty()
+        || e.files().iter().any(|f| !f.name().is_empty())
+        || e.data_transfer()
+            .files()
+            .iter()
+            .any(|f| !f.name().is_empty())
+}
+
 fn usable_path(p: &PathBuf) -> bool {
     if p.as_os_str().is_empty() {
         return false;
