@@ -1,4 +1,4 @@
-use crate::markdown::render::{map_quoted_attr, path_from_mdasset_url};
+use crate::markdown::render::{map_quoted_attr, path_from_mdasset_url, restore_data_md_src};
 
 const U_OPEN: &str = "\u{E000}U\u{E001}";
 const U_CLOSE: &str = "\u{E000}/U\u{E001}";
@@ -11,7 +11,8 @@ pub fn html_to_markdown(html: &str) -> String {
 }
 
 pub fn html_to_markdown_in(html: &str, base_dir: Option<&std::path::Path>) -> String {
-    let html = asset_urls_to_paths(html, base_dir);
+    let html = restore_data_md_src(html);
+    let html = asset_urls_to_paths(&html, base_dir);
     let (without_tables, tables) = extract_tables(&html);
     let protected = protect_text_spaces(
         &without_tables
@@ -533,5 +534,13 @@ mod tests {
         assert!(md.contains("foto.png"), "{md}");
         assert!(!md.contains("mdasset"), "{md}");
         assert!(!md.contains("http://"), "{md}");
+    }
+
+    #[test]
+    fn img_data_md_src_becomes_path() {
+        let html = r#"<p><img src="data:image/png;base64,aaa" alt="hi" data-md-src="fotos/a.png"></p>"#;
+        let md = html_to_markdown(html);
+        assert!(md.contains("![hi](fotos/a.png)"), "{md}");
+        assert!(!md.contains("data:"), "{md}");
     }
 }

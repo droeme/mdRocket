@@ -2243,12 +2243,15 @@ fn apply_image_insert(
         let html = {
             let p = Path::new(&src);
             let img_src = if p.exists() {
-                render::mdasset_url(&p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+                let canon = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+                render::load_data_uri_from_path(&canon)
+                    .unwrap_or_else(|| render::mdasset_url(&canon))
             } else {
                 src.clone()
             };
             let esc_alt = alt.replace('"', "&quot;");
-            format!("<img src=\"{img_src}\" alt=\"{esc_alt}\">")
+            let esc_dest = dest.replace('"', "&quot;");
+            format!("<img src=\"{img_src}\" alt=\"{esc_alt}\" data-md-src=\"{esc_dest}\">")
         };
         spawn(async move {
             ui::editor::focus_drop_target().await;

@@ -30,7 +30,10 @@ pub fn markdown_to_html(markdown: &str, base_dir: Option<&Path>) -> String {
 
     let html_out = inject_src_lines(markdown, html_out);
     let html_out = rewrite_local_urls(&html_out, base_dir);
-    sanitize(&html_out)
+    let html_out = sanitize(&html_out);
+    // WebView2 does not reliably fetch custom-protocol img URLs. Embed the bytes
+    // the same way HTML export does; keep the original path in data-md-src.
+    inline_local_images(&html_out)
 }
 
 fn inject_src_lines(markdown: &str, html: String) -> String {
@@ -107,7 +110,9 @@ fn rewrite_one(url: &str, base: Option<&Path>) -> String {
 pub fn mdasset_url(path: &Path) -> String {
     #[cfg(windows)]
     {
-        format!("http://mdasset.localhost/{}", path_to_url(path))
+        // Same host shape as dioxus (`http://dioxus.index.html/`). `*.localhost`
+        // is resolved to loopback by Chromium and never hits the wry filter.
+        format!("http://mdasset.index.html/{}", path_to_url(path))
     }
     #[cfg(not(windows))]
     {
@@ -123,8 +128,11 @@ pub fn is_mdasset_url(url: &str) -> bool {
 
 pub fn path_from_mdasset_url(url: &str) -> Option<PathBuf> {
     let rest = url
-        .strip_prefix("http://mdasset.localhost/")
+        .strip_prefix("http://mdasset.index.html/")
+        .or_else(|| url.strip_prefix("https://mdasset.index.html/"))
+        .or_else(|| url.strip_prefix("http://mdasset.localhost/"))
         .or_else(|| url.strip_prefix("https://mdasset.localhost/"))
+        .or_else(|| url.strip_prefix("mdasset://index.html/"))
         .or_else(|| url.strip_prefix("mdasset://localhost/"))
         .or_else(|| url.strip_prefix("mdasset:///"))
         .or_else(|| url.strip_prefix("mdasset://"))?;
@@ -139,7 +147,10 @@ pub fn path_from_mdasset_request_parts(
 ) -> PathBuf {
     let mut raw = path.trim_start_matches('/').to_string();
     if let Some(host) = host {
-        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        if !host.is_empty()
+            && !host.eq_ignore_ascii_case("localhost")
+            && !host.eq_ignore_ascii_case("index.html")
+        {
             let drive = if host.len() == 1
                 && host.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
             {
@@ -230,7 +241,7 @@ pub fn sanitize(html: &str) -> String {
             "h3", "h4", "h5", "h6", "a", "em", "strong", "u", "br", "span", "div",
         ])
         .add_tag_attributes("input", ["type", "checked", "disabled"])
-        .add_tag_attributes("img", ["src", "alt", "title"])
+        .add_tag_attributes("img", ["src", "alt", "title", "data-md-src"])
         .add_tag_attributes("a", ["href", "title"])
         .add_tag_attributes("code", ["class"])
         .add_tag_attributes("pre", ["class"])
@@ -240,8 +251,136 @@ pub fn sanitize(html: &str) -> String {
         .add_tag_attributes("h4", ["id", "data-src-line", "data-outline-idx"])
         .add_tag_attributes("h5", ["id", "data-src-line", "data-outline-idx"])
         .add_tag_attributes("h6", ["id", "data-src-line", "data-outline-idx"])
-        .add_url_schemes(["http", "https", "mailto", "mdasset"]);
+        .add_url_schemes(["http", "https", "mailto", "mdasset", "data"]);
     builder.clean(html).to_string()
+}
+
+const MAX_INLINE_IMAGE: usize = 8 * 1024 * 1024;
+
+pub fn load_data_uri_from_path(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > MAX_INLINE_IMAGE {
+        return None;
+    }
+    let mime = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
+pub fn local_path_for_src(url: &str) -> Option<PathBuf> {
+    if url.starts_with("data:") {
+        return None;
+    }
+    if let Some(path) = path_from_mdasset_url(url) {
+        return Some(path);
+    }
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return None;
+    }
+    let path = if let Some(rest) = url.strip_prefix("file:///") {
+        url_to_path(rest)
+    } else if let Some(rest) = url.strip_prefix("file://") {
+        url_to_path(rest)
+    } else {
+        PathBuf::from(url)
+    };
+    path.is_file().then_some(path)
+}
+
+/// Replace local `src` with a data URI and remember the file path in `data-md-src`.
+pub fn inline_local_images(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0usize;
+    let lower = html.to_ascii_lowercase();
+    while let Some(rel) = lower[pos..].find("<img") {
+        let start = pos + rel;
+        out.push_str(&html[pos..start]);
+        let end = html[start..]
+            .find('>')
+            .map(|i| start + i + 1)
+            .unwrap_or(html.len());
+        out.push_str(&inline_one_img(&html[start..end]));
+        pos = end;
+    }
+    out.push_str(&html[pos..]);
+    out
+}
+
+fn inline_one_img(tag: &str) -> String {
+    let Some(src) = quoted_attr(tag, "src") else {
+        return tag.to_string();
+    };
+    let Some(path) = local_path_for_src(&src) else {
+        return tag.to_string();
+    };
+    let Some(data) = load_data_uri_from_path(&path) else {
+        return tag.to_string();
+    };
+    let md = quoted_attr(tag, "data-md-src").unwrap_or_else(|| {
+        crate::fs::io::display_path(&path).replace('\\', "/")
+    });
+    let mut t = replace_quoted_attr(tag, "src", &data);
+    if quoted_attr(&t, "data-md-src").is_none() {
+        if let Some(gt) = t.rfind('>') {
+            let md_esc = md.replace('"', "&quot;");
+            t.insert_str(gt, &format!(" data-md-src=\"{md_esc}\""));
+        }
+    }
+    t
+}
+
+pub fn quoted_attr(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=\"");
+    let l = tag.to_ascii_lowercase();
+    let i = l.find(&needle.to_ascii_lowercase())?;
+    let rest = &tag[i + needle.len()..];
+    let end = rest.find('"')?;
+    Some(rest[..end].replace("&quot;", "\""))
+}
+
+fn replace_quoted_attr(tag: &str, name: &str, value: &str) -> String {
+    let needle = format!("{name}=\"");
+    let l = tag.to_ascii_lowercase();
+    let Some(i) = l.find(&needle.to_ascii_lowercase()) else {
+        return tag.to_string();
+    };
+    let rest_start = i + needle.len();
+    let Some(end) = tag[rest_start..].find('"') else {
+        return tag.to_string();
+    };
+    let mut out = String::with_capacity(tag.len() + value.len());
+    out.push_str(&tag[..rest_start]);
+    out.push_str(value);
+    out.push_str(&tag[rest_start + end..]);
+    out
+}
+
+/// Use `data-md-src` as `src` so html→markdown keeps the file path, not a data URI.
+pub fn restore_data_md_src(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0usize;
+    let lower = html.to_ascii_lowercase();
+    while let Some(rel) = lower[pos..].find("<img") {
+        let start = pos + rel;
+        out.push_str(&html[pos..start]);
+        let end = html[start..]
+            .find('>')
+            .map(|i| start + i + 1)
+            .unwrap_or(html.len());
+        let tag = &html[start..end];
+        let rewritten = if let Some(md) = quoted_attr(tag, "data-md-src") {
+            replace_quoted_attr(tag, "src", &md)
+        } else {
+            tag.to_string()
+        };
+        out.push_str(&rewritten);
+        pos = end;
+    }
+    out.push_str(&html[pos..]);
+    out
 }
 
 /// Words in the source editor: whitespace-separated tokens (markdown as typed).
@@ -311,7 +450,7 @@ mod tests {
         let url = mdasset_url(&p);
         #[cfg(windows)]
         {
-            assert!(url.starts_with("http://mdasset.localhost/"), "{url}");
+            assert!(url.starts_with("http://mdasset.index.html/"), "{url}");
             assert!(
                 url.contains("D%3A/notes/foto.png") || url.contains("D:/notes/foto.png"),
                 "{url}"
@@ -346,10 +485,9 @@ mod tests {
         std::fs::write(&img, tiny_png()).unwrap();
         let dest = img.to_string_lossy().replace('\\', "/");
         let html = markdown_to_html(&format!("![hi]({dest})"), None);
-        assert!(is_mdasset_url(&html) || html.contains("mdasset"), "{html}");
         assert!(html.contains("<img"), "{html}");
-        #[cfg(windows)]
-        assert!(html.contains("http://mdasset.localhost/"), "{html}");
+        assert!(html.contains("data:image/png;base64,"), "{html}");
+        assert!(html.contains("data-md-src="), "{html}");
     }
 
     #[test]
@@ -377,19 +515,11 @@ mod tests {
         let dest = img.to_string_lossy().replace('\\', "/");
         let html = markdown_to_html(&format!("![hi]({dest})"), img.parent());
         assert!(html.contains("<img"), "{html}");
+        assert!(html.contains("data:image/png;base64,"), "{html}");
         assert!(
             !html.contains("\\\\?\\") && !html.contains("//?/"),
             "{html}"
         );
-        let src = html
-            .split("src=\"")
-            .nth(1)
-            .and_then(|s| s.split('"').next())
-            .unwrap_or("");
-        let served = path_from_mdasset_url(src).expect(src);
-        assert!(
-            std::fs::read(&served).is_ok() || std::fs::read(&img).is_ok(),
-            "src={src} served={served:?}"
-        );
+        assert!(html.contains("data-md-src="), "{html}");
     }
 }

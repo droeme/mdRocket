@@ -1,5 +1,4 @@
-use crate::markdown::render::markdown_to_html;
-use base64::Engine;
+use crate::markdown::render::{inline_local_images, markdown_to_html};
 use std::path::Path;
 
 const PRINT_CSS: &str = r#"
@@ -43,63 +42,6 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}
-
-fn inline_local_images(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(pos) = rest.find("src=\"") {
-        out.push_str(&rest[..pos]);
-        out.push_str("src=\"");
-        rest = &rest[pos + 5..];
-        let Some(end) = rest.find('"') else {
-            out.push_str(rest);
-            return out;
-        };
-        let url = &rest[..end];
-        if let Some(data) = load_src_as_data(url) {
-            out.push_str(&data);
-        } else {
-            out.push_str(url);
-        }
-        out.push('"');
-        rest = &rest[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn load_src_as_data(url: &str) -> Option<String> {
-    if url.starts_with("data:") {
-        return None;
-    }
-    if let Some(path) = crate::markdown::render::path_from_mdasset_url(url) {
-        return load_data_uri_from_path(&path);
-    }
-    if url.starts_with("http://") || url.starts_with("https://") {
-        return None;
-    }
-    let path = if let Some(rest) = url.strip_prefix("file:///") {
-        crate::markdown::render::url_to_path(rest)
-    } else if let Some(rest) = url.strip_prefix("file://") {
-        crate::markdown::render::url_to_path(rest)
-    } else {
-        std::path::PathBuf::from(url)
-    };
-    load_data_uri_from_path(&path)
-}
-
-fn load_data_uri_from_path(path: &std::path::Path) -> Option<String> {
-    let bytes = std::fs::read(&path).ok()?;
-    if bytes.len() > 8 * 1024 * 1024 {
-        return None;
-    }
-    let mime = mime_guess::from_path(&path)
-        .first_or_octet_stream()
-        .essence_str()
-        .to_string();
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Some(format!("data:{mime};base64,{b64}"))
 }
 
 #[cfg(test)]
