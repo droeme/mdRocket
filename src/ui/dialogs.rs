@@ -8,9 +8,9 @@ pub enum Dialog {
     Unsaved { message: String },
     Info,
     Shortcuts,
-    InsertImage { selected: String },
+    InsertImage { selected: String, src: String },
     InsertLink { selected: String },
-    InsertPath,
+    InsertPath { src: String },
     ConfirmDelete { path: std::path::PathBuf },
     ExternalChange { id: crate::state::document::TabId, path: std::path::PathBuf },
     FileGone { id: crate::state::document::TabId, path: std::path::PathBuf },
@@ -79,10 +79,11 @@ pub fn DialogHost(
                         }
                     }
                 },
-                Dialog::InsertImage { selected } => rsx! {
+                Dialog::InsertImage { selected, src } => rsx! {
                     ImageGrabber {
                         lang,
                         selected,
+                        initial_src: src,
                         on_cancel: move |_| on_close.call(()),
                         on_insert: move |pair| on_insert_image.call(pair),
                     }
@@ -95,9 +96,10 @@ pub fn DialogHost(
                         on_insert: move |pair| on_insert_link.call(pair),
                     }
                 },
-                Dialog::InsertPath => rsx! {
+                Dialog::InsertPath { src } => rsx! {
                     PathGrabber {
                         lang,
+                        initial_src: src,
                         on_cancel: move |_| on_close.call(()),
                         on_insert: move |p| on_insert_path.call(p),
                     }
@@ -217,11 +219,12 @@ fn InfoDialog(lang: Lang, on_close: EventHandler<()>) -> Element {
 fn ImageGrabber(
     lang: Lang,
     selected: String,
+    initial_src: String,
     on_cancel: EventHandler<()>,
     on_insert: EventHandler<(String, String)>,
 ) -> Element {
     let mut alt = use_signal(|| selected.clone());
-    let mut src = use_signal(String::new);
+    let mut src = use_signal(|| initial_src.clone());
     let insert = move |_| {
         let a = alt();
         let s = src().trim().to_string();
@@ -298,10 +301,11 @@ fn ImageGrabber(
 #[component]
 fn PathGrabber(
     lang: Lang,
+    initial_src: String,
     on_cancel: EventHandler<()>,
     on_insert: EventHandler<String>,
 ) -> Element {
-    let mut src = use_signal(String::new);
+    let mut src = use_signal(|| initial_src.clone());
     let insert = move |_| {
         let s = src().trim().to_string();
         if s.is_empty() {

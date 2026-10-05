@@ -3,7 +3,7 @@ use crate::config::{self};
 use crate::export::html::standalone_html;
 use crate::fs::{self, search::SearchHit, tree::FsNode};
 use crate::i18n::{t, Lang};
-use crate::markdown::html_to_md::html_to_markdown;
+use crate::markdown::html_to_md::html_to_markdown_in;
 use crate::markdown::outline;
 use crate::markdown::render::{self, word_count};
 use crate::markdown::wrap::{self, byte_to_utf16, utf16_to_byte};
@@ -88,7 +88,12 @@ pub fn App() -> Element {
             for p in &cfg.last_files {
                 if p.is_file() {
                     if let Ok(text) = fs::io::read_text(p) {
-                        t.open_path(p, text);
+                        let id = t.open_path(p, text);
+                        if cfg.is_readonly_file(p) {
+                            if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                                d.readonly = true;
+                            }
+                        }
                     }
                 }
             }
@@ -103,7 +108,12 @@ pub fn App() -> Element {
         for p in crate::startup_files() {
             if p.is_file() {
                 if let Ok(text) = fs::io::read_text(p) {
-                    t.open_path(p, text);
+                    let id = t.open_path(p, text);
+                    if cfg.is_readonly_file(p) {
+                        if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                            d.readonly = true;
+                        }
+                    }
                     config.with_mut(|c| c.remember_file(p));
                 }
             }
@@ -258,15 +268,29 @@ pub fn App() -> Element {
 
     let mut apply_saved = move |id: TabId, path: PathBuf, written: String| {
         let stamp = fs::io::file_stamp(&path);
+        let mut keep_readonly = false;
+        let mut old_path = None;
         tabs.with_mut(|t| {
             if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                old_path = d.path.clone();
+                keep_readonly = d.readonly;
                 d.path = Some(path.clone());
                 d.saved_content.clone_from(&written);
                 d.set_disk_stamp(stamp);
                 d.orphaned = false;
             }
         });
-        config.with_mut(|c| c.remember_file(&path));
+        config.with_mut(|c| {
+            c.remember_file(&path);
+            if keep_readonly {
+                if let Some(old) = old_path.as_deref() {
+                    if !fs::io::paths_eq(old, &path) {
+                        c.set_file_readonly(old, false);
+                    }
+                }
+                c.set_file_readonly(&path, true);
+            }
+        });
         persist();
         crate::watch::ignore_path(path.clone(), 2500);
         publish_open_stamps(&tabs());
@@ -489,6 +513,13 @@ pub fn App() -> Element {
         flush_editor_to_tab();
         if let Ok(text) = fs::io::read_text(&path) {
             let id = tabs.write().open_path(&path, text);
+            if config().is_readonly_file(&path) {
+                tabs.with_mut(|t| {
+                    if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
+                        d.readonly = true;
+                    }
+                });
+            }
             load_tab_into_editor(id);
             config.with_mut(|c| c.remember_file(&path));
             persist();
@@ -555,7 +586,11 @@ pub fn App() -> Element {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document".into());
-        let base = tset.active_doc().and_then(|d| d.base_dir()).map(|p| p.to_path_buf());
+        let base = tset
+            .active_doc()
+            .and_then(|d| d.base_dir())
+            .or(workspace().root.as_deref())
+            .map(|p| p.to_path_buf());
         let md = editor_text();
         let html = standalone_html(&md, &title, base.as_deref());
         spawn(async move {
@@ -913,7 +948,7 @@ pub fn App() -> Element {
                     spawn(async move {
                         let snap = ui::editor::read_source_snapshot().await;
                         saved_snap.set(Some(snap));
-                        dialog.set(Some(Dialog::InsertPath));
+                        dialog.set(Some(Dialog::InsertPath { src: String::new() }));
                     });
                     return;
                 }
@@ -922,7 +957,7 @@ pub fn App() -> Element {
                         let snap = ui::editor::read_source_snapshot().await;
                         let selected = selected_utf16(&snap);
                         saved_snap.set(Some(snap));
-                        dialog.set(Some(Dialog::InsertImage { selected }));
+                        dialog.set(Some(Dialog::InsertImage { selected, src: String::new() }));
                     });
                     return;
                 }
@@ -1085,11 +1120,19 @@ pub fn App() -> Element {
                 }));
             }
             Command::ToggleReadOnly { id } => {
+                let mut path_flag = None;
                 tabs.with_mut(|t| {
                     if let Some(d) = t.docs.iter_mut().find(|d| d.id == id) {
                         d.readonly = !d.readonly;
+                        if let Some(p) = d.path.clone() {
+                            path_flag = Some((p, d.readonly));
+                        }
                     }
                 });
+                if let Some((p, on)) = path_flag {
+                    config.with_mut(|c| c.set_file_readonly(&p, on));
+                    persist();
+                }
                 if active_id() == Some(id) {
                     wysiwyg_gen.set(wysiwyg_gen() + 1);
                 }
@@ -1272,15 +1315,8 @@ pub fn App() -> Element {
                 for p in notes {
                     open_path(p);
                 }
-                if !other.is_empty() {
-                    apply_path_insert(
-                        other,
-                        &mut editor_text,
-                        &mut tabs,
-                        &mut saved_snap,
-                        &mut cursor,
-                        workspace(),
-                    );
+                if !other.is_empty() && !readonly && active_id().is_some() {
+                    open_drop_insert_dialog(other, dialog, saved_snap);
                 }
             },
             onclick: move |_| menu_open.set(None),
@@ -1365,7 +1401,7 @@ pub fn App() -> Element {
                     if tree_loading() {
                         div { class: "loading-overlay", "{t(lang, \"status.loading\")}" }
                     }
-                    ui::toolbar::Toolbar { lang, view: w.view_mode, find_open: find_open(), on_cmd, open: menu_open, readonly }
+                    ui::toolbar::Toolbar { lang, view: w.view_mode, find_open: find_open(), on_cmd, open: menu_open, readonly, active_id: active_id() }
                     if find_open() {
                         FindBar {
                             lang,
@@ -1452,7 +1488,7 @@ pub fn App() -> Element {
                                 ondrop: move |e| {
                                     e.prevent_default();
                                     e.stop_propagation();
-                                    handle_editor_drop(e, open_path, editor_text, tabs, cursor, readonly);
+                                    handle_editor_drop(e, open_path, dialog, saved_snap, readonly);
                                 },
                                 ui::editor::SourceEditor {
                                     key: "{active_id():?}-{load_gen()}",
@@ -1515,7 +1551,7 @@ pub fn App() -> Element {
                                     });
                                 },
                                 on_drop_files: move |e: DragEvent| {
-                                    handle_editor_drop(e, open_path, editor_text, tabs, cursor, readonly);
+                                    handle_editor_drop(e, open_path, dialog, saved_snap, readonly);
                                 },
                                 on_input: move |_| {
                                     if ignore_wysiwyg() || applying_hist() {
@@ -1534,7 +1570,11 @@ pub fn App() -> Element {
                                             if ignore_wysiwyg() || applying_hist() || wysiwyg_gen() != seed_gen {
                                                 return;
                                             }
-                                            let md = html_to_markdown(&html);
+                                            let base = tabs()
+                                                .active_doc()
+                                                .and_then(|d| d.base_dir())
+                                                .map(|p| p.to_path_buf());
+                                            let md = html_to_markdown_in(&html, base.as_deref());
                                             editor_text.set(md.clone());
                                             tabs.with_mut(|t| {
                                                 if let Some(d) = t.active_doc_mut() {
@@ -1881,9 +1921,8 @@ fn search_open_tabs(tabs: &TabSet, q: &str, case_s: bool) -> Vec<SearchHit> {
 fn handle_editor_drop(
     e: DragEvent,
     mut open_path: impl FnMut(PathBuf) + 'static,
-    mut editor_text: Signal<String>,
-    mut tabs: Signal<TabSet>,
-    mut cursor: Signal<(usize, usize)>,
+    dialog: Signal<Option<Dialog>>,
+    saved_snap: Signal<Option<ui::editor::SourceSnapshot>>,
     readonly: bool,
 ) {
     let paths = ui::drop::dropped_paths(&e);
@@ -1895,29 +1934,39 @@ fn handle_editor_drop(
         spawn(async { ui::editor::hide_drop_caret().await; });
         return;
     }
-    let block = other
-        .iter()
-        .map(|p| fs::io::display_path(p).replace('\\', "/"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    open_drop_insert_dialog(other, dialog, saved_snap);
+}
+
+fn open_drop_insert_dialog(
+    paths: Vec<PathBuf>,
+    mut dialog: Signal<Option<Dialog>>,
+    mut saved_snap: Signal<Option<ui::editor::SourceSnapshot>>,
+) {
     spawn(async move {
-        let inserted = ui::editor::insert_at_drop_caret(&block).await;
-        if !inserted {
-            return;
-        }
         let snap = ui::editor::read_source_snapshot().await;
-        if !snap.text.is_empty() {
-            editor_text.set(snap.text.clone());
-            tabs.with_mut(|t| {
-                if let Some(d) = t.active_doc_mut() {
-                    d.content.clone_from(&snap.text);
-                    d.push_history(&snap.text);
-                }
-            });
-            let (l, c) = wrap::line_col_at(&snap.text, snap.from.min(snap.text.len()));
-            cursor.set((l, c));
+        saved_snap.set(Some(snap));
+        ui::editor::hide_drop_caret().await;
+        if let Some(dlg) = dialog_for_dropped_files(&paths) {
+            dialog.set(Some(dlg));
         }
     });
+}
+
+fn dialog_for_dropped_files(paths: &[PathBuf]) -> Option<Dialog> {
+    if let Some(p) = paths.iter().find(|p| crate::fs::tree::is_image(p)) {
+        let alt = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Some(Dialog::InsertImage {
+            selected: alt,
+            src: p.to_string_lossy().into_owned(),
+        });
+    }
+    let p = paths.first()?;
+    Some(Dialog::InsertPath {
+        src: p.to_string_lossy().into_owned(),
+    })
 }
 
 fn apply_path_insert(
@@ -1939,6 +1988,7 @@ fn apply_path_insert(
     if workspace.view_mode == ViewMode::Wysiwyg {
         let html = html_escape_lite(&block);
         spawn(async move {
+            ui::editor::focus_drop_target().await;
             ui::editor::wysiwyg_exec("insertText", &html).await;
         });
         return;
@@ -2034,7 +2084,11 @@ async fn flush_wysiwyg_to_tabs(
     if html.is_empty() {
         return;
     }
-    let md = html_to_markdown(&html);
+    let base = tabs()
+        .active_doc()
+        .and_then(|d| d.base_dir())
+        .map(|p| p.to_path_buf());
+    let md = html_to_markdown_in(&html, base.as_deref());
     editor_text.set(md.clone());
     tabs.with_mut(|t| {
         if let Some(d) = t.active_doc_mut() {
@@ -2103,11 +2157,6 @@ fn selected_utf16(snap: &ui::editor::SourceSnapshot) -> String {
     snap.text.get(start..end).unwrap_or("").to_string()
 }
 
-#[allow(dead_code)]
-fn dropped_image_paths(e: &DragEvent) -> Vec<PathBuf> {
-    ui::drop::dropped_image_paths(e)
-}
-
 fn image_dest_for(src: &str, workspace: &Workspace, tabs: &TabSet) -> String {
     let p = Path::new(src);
     if p.exists() {
@@ -2166,6 +2215,7 @@ fn apply_image_insert(
             format!("<img src=\"{img_src}\" alt=\"{esc_alt}\">")
         };
         spawn(async move {
+            ui::editor::focus_drop_target().await;
             ui::editor::wysiwyg_exec("insertHTML", &html).await;
         });
         return;

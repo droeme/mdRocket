@@ -26,6 +26,7 @@ pub fn dropped_paths(e: &DragEvent) -> Vec<PathBuf> {
     paths
 }
 
+#[allow(dead_code)]
 pub fn dropped_image_paths(e: &DragEvent) -> Vec<PathBuf> {
     dropped_paths(e).into_iter().filter(|p| is_image(p)).collect()
 }

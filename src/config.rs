@@ -43,6 +43,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub recent_files: Vec<PathBuf>,
     #[serde(default)]
+    pub readonly_files: Vec<PathBuf>,
+    #[serde(default)]
     pub window_x: Option<i32>,
     #[serde(default)]
     pub window_y: Option<i32>,
@@ -81,6 +83,7 @@ impl Default for AppConfig {
             last_folder: None,
             last_files: Vec::new(),
             recent_files: Vec::new(),
+            readonly_files: Vec::new(),
             window_x: None,
             window_y: None,
             window_w: default_window_w(),
@@ -107,6 +110,21 @@ impl AppConfig {
             .filter(|p| p.is_file())
             .cloned()
             .collect()
+    }
+
+    pub fn is_readonly_file(&self, path: &Path) -> bool {
+        self.readonly_files
+            .iter()
+            .any(|p| crate::fs::io::paths_eq(p, path))
+    }
+
+    pub fn set_file_readonly(&mut self, path: &Path, on: bool) {
+        let path = crate::fs::io::normalize_path(path);
+        self.readonly_files
+            .retain(|p| !crate::fs::io::paths_eq(p, &path));
+        if on {
+            self.readonly_files.push(path);
+        }
     }
 }
 
@@ -178,5 +196,18 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn readonly_files_toggle_and_dedup() {
+        let mut c = AppConfig::default();
+        c.set_file_readonly(Path::new("C:/notes/a.md"), true);
+        c.set_file_readonly(Path::new("C:/notes/b.md"), true);
+        assert!(c.is_readonly_file(Path::new("C:/notes/a.md")));
+        c.set_file_readonly(Path::new("C:/NOTES/A.MD"), true);
+        assert_eq!(c.readonly_files.len(), 2);
+        c.set_file_readonly(Path::new("C:/notes/a.md"), false);
+        assert!(!c.is_readonly_file(Path::new("C:/notes/a.md")));
+        assert!(c.is_readonly_file(Path::new("C:/notes/b.md")));
     }
 }

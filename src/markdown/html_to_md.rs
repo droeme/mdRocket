@@ -1,3 +1,5 @@
+use crate::markdown::render::{map_quoted_attr, path_from_mdasset_url};
+
 const U_OPEN: &str = "\u{E000}U\u{E001}";
 const U_CLOSE: &str = "\u{E000}/U\u{E001}";
 const SP: &str = "\u{E002}";
@@ -5,7 +7,12 @@ const TBL_L: char = '\u{E010}';
 const TBL_R: char = '\u{E011}';
 
 pub fn html_to_markdown(html: &str) -> String {
-    let (without_tables, tables) = extract_tables(html);
+    html_to_markdown_in(html, None)
+}
+
+pub fn html_to_markdown_in(html: &str, base_dir: Option<&std::path::Path>) -> String {
+    let html = asset_urls_to_paths(html, base_dir);
+    let (without_tables, tables) = extract_tables(&html);
     let protected = protect_text_spaces(
         &without_tables
             .replace("<u>", U_OPEN)
@@ -27,6 +34,18 @@ pub fn html_to_markdown(html: &str) -> String {
         &tables,
     );
     canonicalize(&restored)
+}
+
+fn asset_urls_to_paths(html: &str, base_dir: Option<&std::path::Path>) -> String {
+    let html = map_quoted_attr(html, "src=\"", |url| mdasset_attr_to_path(url, base_dir));
+    map_quoted_attr(&html, "href=\"", |url| mdasset_attr_to_path(url, base_dir))
+}
+
+fn mdasset_attr_to_path(url: &str, base_dir: Option<&std::path::Path>) -> String {
+    let Some(path) = path_from_mdasset_url(url) else {
+        return url.to_string();
+    };
+    crate::fs::io::markdown_rel_path(&path, base_dir)
 }
 
 /// Keep typed spaces through htmd (it otherwise collapses them).
@@ -504,5 +523,15 @@ mod tests {
         assert!(md.contains("| x | y | z | w |"), "{md:?}");
         let rows: Vec<&str> = md.lines().filter(|l| l.contains('|')).collect();
         assert_eq!(rows.len(), 4, "{md:?}");
+    }
+
+    #[test]
+    fn img_mdasset_becomes_markdown_image() {
+        let html = r#"<p><img src="http://mdasset.localhost/D:/notes/foto.png" alt="hi"></p>"#;
+        let md = html_to_markdown(html);
+        assert!(md.contains("![hi]"), "{md}");
+        assert!(md.contains("foto.png"), "{md}");
+        assert!(!md.contains("mdasset"), "{md}");
+        assert!(!md.contains("http://"), "{md}");
     }
 }

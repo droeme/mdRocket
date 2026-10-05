@@ -70,12 +70,16 @@ fn inline_local_images(html: &str) -> String {
 }
 
 fn load_src_as_data(url: &str) -> Option<String> {
-    if url.starts_with("data:") || url.starts_with("http://") || url.starts_with("https://") {
+    if url.starts_with("data:") {
         return None;
     }
-    let path = if let Some(rest) = url.strip_prefix("mdasset://") {
-        crate::markdown::render::url_to_path(rest)
-    } else if let Some(rest) = url.strip_prefix("file:///") {
+    if let Some(path) = crate::markdown::render::path_from_mdasset_url(url) {
+        return load_data_uri_from_path(&path);
+    }
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return None;
+    }
+    let path = if let Some(rest) = url.strip_prefix("file:///") {
         crate::markdown::render::url_to_path(rest)
     } else if let Some(rest) = url.strip_prefix("file://") {
         crate::markdown::render::url_to_path(rest)
@@ -114,6 +118,27 @@ mod tests {
     fn keeps_remote_images() {
         let html = standalone_html("![x](https://example.com/a.png)", "t", None);
         assert!(html.contains("https://example.com/a.png"), "{html}");
-        assert!(!html.contains("mdasset://"));
+        assert!(!html.contains("mdasset"));
+    }
+
+    fn tiny_png() -> &'static [u8] {
+        &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 8, 153, 99, 248, 207,
+            192, 4, 0, 1, 1, 1, 0, 27, 182, 238, 86, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ]
+    }
+
+    #[test]
+    fn inlines_local_images_as_data_uri() {
+        let dir = std::env::temp_dir().join("mdrocket_html_export_img");
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("dot.png");
+        std::fs::write(&img, tiny_png()).unwrap();
+        let dest = img.to_string_lossy().replace('\\', "/");
+        let html = standalone_html(&format!("![x]({dest})"), "t", Some(&dir));
+        assert!(html.contains("data:image/png;base64,"), "{html}");
+        assert!(!html.contains("mdasset"), "{html}");
+        assert!(!html.contains("http://mdasset"), "{html}");
     }
 }

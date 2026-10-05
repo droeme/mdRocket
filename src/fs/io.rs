@@ -268,6 +268,14 @@ mod tests {
     fn dest_wraps_spaces() {
         assert_eq!(md_link_dest("a b.png"), "<a b.png>");
         assert_eq!(md_link_dest("a.png"), "a.png");
+        assert_eq!(
+            format!("![alt]({})", md_link_dest("ordner/foto.png")),
+            "![alt](ordner/foto.png)"
+        );
+        assert_eq!(
+            format!("![alt]({})", md_link_dest("mein bild.png")),
+            "![alt](<mein bild.png>)"
+        );
     }
 
     #[test]

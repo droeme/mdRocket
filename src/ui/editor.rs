@@ -844,6 +844,26 @@ pub async fn update_drop_caret(x: f64, y: f64) {
     let _ = eval.send(serde_json::json!({ "x": x, "y": y }));
 }
 
+pub async fn focus_drop_target() {
+    let _ = document::eval(
+        r#"
+        const wys = document.querySelector('.wysiwyg-pane .md-body');
+        if (window.__dropWys && wys && wys.offsetParent !== null) {
+            try { wys.focus(); } catch (e) {}
+            dioxus.send(true);
+            return;
+        }
+        const ta = document.getElementById('source-input');
+        if (ta && window.__dropIdx != null) {
+            try { ta.focus(); } catch (e) {}
+            const idx = window.__dropIdx;
+            try { ta.setSelectionRange(idx, idx); } catch (e) {}
+        }
+        dioxus.send(true);
+        "#,
+    );
+}
+
 pub async fn hide_drop_caret() {
     let _ = document::eval(
         r#"
@@ -853,6 +873,7 @@ pub async fn hide_drop_caret() {
     );
 }
 
+#[allow(dead_code)]
 pub async fn insert_at_drop_caret(text: &str) -> bool {
     let mut eval = document::eval(
         r#"

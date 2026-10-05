@@ -50,37 +50,20 @@ fn inject_src_lines(markdown: &str, html: String) -> String {
 }
 
 fn rewrite_local_urls(html: &str, base_dir: Option<&Path>) -> String {
-    let Some(base) = base_dir else {
-        return html.to_string();
-    };
+    let html = map_quoted_attr(html, "src=\"", |url| rewrite_one(url, base_dir));
+    map_quoted_attr(&html, "href=\"", |url| rewrite_one(url, base_dir))
+}
+
+pub fn map_quoted_attr(html: &str, prefix: &str, mut rewrite: impl FnMut(&str) -> String) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(pos) = rest.find("src=\"") {
+    while let Some(pos) = rest.find(prefix) {
         out.push_str(&rest[..pos]);
-        out.push_str("src=\"");
-        rest = &rest[pos + 5..];
+        out.push_str(prefix);
+        rest = &rest[pos + prefix.len()..];
         if let Some(end) = rest.find('"') {
             let url = &rest[..end];
-            out.push_str(&rewrite_one(url, base));
-            out.push('"');
-            rest = &rest[end + 1..];
-        } else {
-            out.push_str(rest);
-            rest = "";
-        }
-    }
-    out.push_str(rest);
-
-    let html = out;
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html.as_str();
-    while let Some(pos) = rest.find("href=\"") {
-        out.push_str(&rest[..pos]);
-        out.push_str("href=\"");
-        rest = &rest[pos + 6..];
-        if let Some(end) = rest.find('"') {
-            let url = &rest[..end];
-            out.push_str(&rewrite_one(url, base));
+            out.push_str(&rewrite(url));
             out.push('"');
             rest = &rest[end + 1..];
         } else {
@@ -92,29 +75,82 @@ fn rewrite_local_urls(html: &str, base_dir: Option<&Path>) -> String {
     out
 }
 
-fn rewrite_one(url: &str, base: &Path) -> String {
-    if url.starts_with("http://")
+fn rewrite_one(url: &str, base: Option<&Path>) -> String {
+    if is_mdasset_url(url)
+        || url.starts_with("http://")
         || url.starts_with("https://")
         || url.starts_with("mailto:")
-        || url.starts_with("mdasset://")
         || url.starts_with('#')
         || url.starts_with("data:")
     {
         return url.to_string();
     }
-    let joined = if Path::new(url).is_absolute() {
-        PathBuf::from(url)
+    let stripped = url
+        .strip_prefix("file:///")
+        .or_else(|| url.strip_prefix("file://"))
+        .unwrap_or(url);
+    let joined = if Path::new(stripped).is_absolute() {
+        PathBuf::from(stripped)
+    } else if let Some(base) = base {
+        base.join(stripped)
     } else {
-        base.join(url)
+        return url.to_string();
     };
-    match joined.canonicalize().or_else(|_| Ok::<_, std::io::Error>(joined.clone())) {
-        Ok(p) => format!("mdasset://{}", path_to_url(&p)),
-        Err(_) => url.to_string(),
+    let p = joined
+        .canonicalize()
+        .unwrap_or_else(|_| joined.clone());
+    mdasset_url(&p)
+}
+
+/// WebView2 only intercepts `{http}://{protocol}.*` for custom protocols, not `mdasset:` in `<img src>`.
+/// See wry `work_around_uri_prefix`. Linux/macOS keep the native scheme.
+pub fn mdasset_url(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        format!("http://mdasset.localhost/{}", path_to_url(path))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("mdasset://localhost/{}", path_to_url(path))
     }
 }
 
-pub fn mdasset_url(path: &Path) -> String {
-    format!("mdasset://{}", path_to_url(path))
+pub fn is_mdasset_url(url: &str) -> bool {
+    url.starts_with("http://mdasset.")
+        || url.starts_with("https://mdasset.")
+        || url.starts_with("mdasset:")
+}
+
+pub fn path_from_mdasset_url(url: &str) -> Option<PathBuf> {
+    let rest = url
+        .strip_prefix("http://mdasset.localhost/")
+        .or_else(|| url.strip_prefix("https://mdasset.localhost/"))
+        .or_else(|| url.strip_prefix("mdasset://localhost/"))
+        .or_else(|| url.strip_prefix("mdasset:///"))
+        .or_else(|| url.strip_prefix("mdasset://"))?;
+    Some(url_to_path(rest))
+}
+
+/// Path from a wry custom-protocol request after the http workaround is reverted.
+pub fn path_from_mdasset_request(host: Option<&str>, path: &str) -> PathBuf {
+    let mut raw = path.trim_start_matches('/').to_string();
+    if let Some(host) = host {
+        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+            let drive = if host.len() == 1
+                && host.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            {
+                format!("{host}:")
+            } else {
+                host.to_string()
+            };
+            let already = raw.len() >= drive.len()
+                && raw[..drive.len()].eq_ignore_ascii_case(&drive);
+            if !already {
+                raw = format!("{drive}/{raw}");
+            }
+        }
+    }
+    url_to_path(&raw)
 }
 
 pub fn path_to_url(path: &Path) -> String {
@@ -241,5 +277,63 @@ mod tests {
         let html = markdown_to_html(md, None);
         assert_eq!(html.matches("data-src-line=").count(), 1);
         assert!(html.contains("data-src-line=\"5\""));
+    }
+
+    fn tiny_png() -> &'static [u8] {
+        &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 8, 153, 99, 248, 207,
+            192, 4, 0, 1, 1, 1, 0, 27, 182, 238, 86, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ]
+    }
+
+    #[test]
+    fn mdasset_url_is_webview2_workaround() {
+        let p = PathBuf::from(r"D:\notes\foto.png");
+        let url = mdasset_url(&p);
+        #[cfg(windows)]
+        {
+            assert!(url.starts_with("http://mdasset.localhost/"), "{url}");
+            assert!(url.contains("D:/notes/foto.png"), "{url}");
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(url.starts_with("mdasset://localhost/"), "{url}");
+        }
+        let back = path_from_mdasset_url(&url).expect("roundtrip");
+        assert!(back.ends_with("foto.png"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn drive_letter_host_gets_colon_back() {
+        let p = path_from_mdasset_request(Some("D"), "/notes/a.png");
+        let s = p.to_string_lossy();
+        assert!(s.contains("D:"), "{s}");
+        assert!(s.contains("a.png"), "{s}");
+        let p2 = path_from_mdasset_request(Some("localhost"), "/D:/notes/a.png");
+        let s2 = p2.to_string_lossy();
+        assert!(s2.contains("D:"), "{s2}");
+    }
+
+    #[test]
+    fn local_image_rewrites_without_base_when_absolute() {
+        let dir = std::env::temp_dir().join("mdrocket_mdasset_preview");
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("dot.png");
+        std::fs::write(&img, tiny_png()).unwrap();
+        let dest = img.to_string_lossy().replace('\\', "/");
+        let html = markdown_to_html(&format!("![hi]({dest})"), None);
+        assert!(is_mdasset_url(&html) || html.contains("mdasset"), "{html}");
+        assert!(html.contains("<img"), "{html}");
+        #[cfg(windows)]
+        assert!(html.contains("http://mdasset.localhost/"), "{html}");
+    }
+
+    #[test]
+    fn remote_image_stays_https() {
+        let html = markdown_to_html("![x](https://example.com/a.png)", None);
+        assert!(html.contains("https://example.com/a.png"), "{html}");
+        assert!(!html.contains("mdasset"));
     }
 }

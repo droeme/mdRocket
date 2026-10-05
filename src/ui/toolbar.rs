@@ -1,6 +1,7 @@
 use crate::commands::{Command, FormatAction, SnippetKind};
 use crate::i18n::{accel, t, Lang};
 use crate::markdown::wrap::LinePrefix;
+use crate::state::document::TabId;
 use crate::state::workspace::ViewMode;
 use dioxus::prelude::*;
 
@@ -12,6 +13,7 @@ pub fn Toolbar(
     on_cmd: EventHandler<Command>,
     mut open: Signal<Option<&'static str>>,
     readonly: bool,
+    active_id: Option<TabId>,
 ) -> Element {
     let tip = |key: &'static str, keys: &str| format!("{} ({})", t(lang, key), accel(lang, keys));
     let mut hover = use_signal(|| (0u32, 0u32));
@@ -101,6 +103,17 @@ pub fn Toolbar(
                 }
                 ToolBtn { label: "🔍".to_string(), title: tip("cmd.find", "Ctrl+F"), active: find_open, wide: false,
                     onclick: move |_| on_cmd.call(Command::FindInFile) }
+                ToolBtn {
+                    label: "🔒".to_string(),
+                    title: t(lang, "cmd.readonly").to_string(),
+                    active: readonly,
+                    wide: false,
+                    onclick: move |_| {
+                        if let Some(id) = active_id {
+                            on_cmd.call(Command::ToggleReadOnly { id });
+                        }
+                    }
+                }
             }
         }
     }

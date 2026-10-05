@@ -14,7 +14,7 @@ mod ui;
 mod version;
 mod watch;
 
-use crate::markdown::render::url_to_path;
+use crate::markdown::render::path_from_mdasset_request;
 use dioxus::desktop::tao::dpi::{LogicalSize, PhysicalPosition};
 use dioxus::desktop::tao::window::{Icon, Theme};
 use dioxus::desktop::{Config, WindowBuilder, WindowCloseBehaviour};
@@ -171,15 +171,7 @@ fn serve_mdasset(
 ) -> dioxus::desktop::wry::http::Response<Cow<'static, [u8]>> {
     use dioxus::desktop::wry::http::{header, Response, StatusCode};
 
-    let path_raw = request.uri().path().trim_start_matches('/');
-    let decoded = urlencoding_lite(path_raw);
-    let mut full = decoded;
-    if let Some(host) = request.uri().host() {
-        if !host.is_empty() && host != "localhost" {
-            full = format!("{host}/{full}");
-        }
-    }
-    let path = url_to_path(&full);
+    let path = path_from_mdasset_request(request.uri().host(), request.uri().path());
     let body = stdfs::read(&path).unwrap_or_default();
     let mime = mime_guess::from_path(&path)
         .first_or_octet_stream()
@@ -189,6 +181,7 @@ fn serve_mdasset(
     Response::builder()
         .status(if ok { StatusCode::OK } else { StatusCode::NOT_FOUND })
         .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(Cow::Owned(body))
         .unwrap_or_else(|_| {
             Response::builder()
@@ -196,24 +189,4 @@ fn serve_mdasset(
                 .body(Cow::Owned(Vec::new()))
                 .expect("empty response")
         })
-}
-
-fn urlencoding_lite(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) =
-                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
-            {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
