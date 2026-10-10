@@ -1049,6 +1049,11 @@ pub fn App() -> Element {
                 });
             }
             Command::FindInFile => {
+                if find_open() {
+                    find_open.set(false);
+                    search_hl.set(String::new());
+                    return;
+                }
                 find_open.set(true);
                 search_hl.set(find_query());
                 spawn(async move {

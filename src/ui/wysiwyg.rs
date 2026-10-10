@@ -42,7 +42,7 @@ pub fn WysiwygPane(
             article {
                 class: "md-body",
                 contenteditable: if editable { "true" } else { "false" },
-                spellcheck: "true",
+                spellcheck: "false",
                 dangerous_inner_html: "{html}",
                 onmounted: move |_| {
                     spawn(async {
