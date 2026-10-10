@@ -67,6 +67,9 @@ pub fn DialogHost(
     on_rename_fs: EventHandler<(std::path::PathBuf, String)>,
     on_content_width: EventHandler<(bool, u32)>,
 ) -> Element {
+    // Only dismiss when the press started on the backdrop. Selecting text in an
+    // input and releasing outside would otherwise fire click on the backdrop.
+    let mut backdrop_press = use_signal(|| false);
     let Some(dlg) = dialog else {
         return rsx! {};
     };
@@ -79,16 +82,33 @@ pub fn DialogHost(
         div { class: "modal-backdrop",
             ondragenter: move |e| e.prevent_default(),
             ondragover: move |e| e.prevent_default(),
-            onclick: move |_| {
-            match backdrop_keep {
-                Some((id, true)) => on_keep_gone.call(id),
-                Some((id, false)) => on_keep_external.call(id),
-                None => on_close.call(()),
-            }
-        },
+            onmousedown: move |_| backdrop_press.set(true),
+            onmouseup: move |_| {
+                if !backdrop_press() {
+                    return;
+                }
+                backdrop_press.set(false);
+                match backdrop_keep {
+                    Some((id, true)) => on_keep_gone.call(id),
+                    Some((id, false)) => on_keep_external.call(id),
+                    None => on_close.call(()),
+                }
+            },
+            // Wrapper keeps modal presses off the backdrop dismiss path
+            // (selecting text then releasing outside must not close).
+            div {
+                class: "modal-layer",
+                onmousedown: move |e| {
+                    e.stop_propagation();
+                    backdrop_press.set(false);
+                },
+                onmouseup: move |e| e.stop_propagation(),
+                onclick: move |e| e.stop_propagation(),
             match dlg {
                 Dialog::Unsaved { message } => rsx! {
-                    div { class: "modal", onclick: move |e| e.stop_propagation(),
+                    div { class: "modal",
+                        onclick: move |e| e.stop_propagation(),
+                        onmousedown: move |e| e.stop_propagation(),
                         h2 { "{t(lang, \"dlg.save_title\")}" }
                         p { "{message}" }
                         div { class: "modal-actions",
@@ -102,7 +122,9 @@ pub fn DialogHost(
                     InfoDialog { lang, on_close }
                 },
                 Dialog::Shortcuts => rsx! {
-                    div { class: "modal", style: "max-width: 560px;", onclick: move |e| e.stop_propagation(),
+                    div { class: "modal", style: "max-width: 560px;",
+                        onclick: move |e| e.stop_propagation(),
+                        onmousedown: move |e| e.stop_propagation(),
                         h2 { "{t(lang, \"dlg.shortcuts\")}" }
                         ShortcutsTable { lang }
                         div { class: "modal-actions",
@@ -136,7 +158,9 @@ pub fn DialogHost(
                     }
                 },
                 Dialog::Notice { title, body } => rsx! {
-                    div { class: "modal", onclick: move |e| e.stop_propagation(),
+                    div { class: "modal",
+                        onclick: move |e| e.stop_propagation(),
+                        onmousedown: move |e| e.stop_propagation(),
                         h2 { "{title}" }
                         p { "{body}" }
                         div { class: "modal-actions",
@@ -147,7 +171,9 @@ pub fn DialogHost(
                 Dialog::FileGone { id, path } => {
                     let shown = path.display().to_string();
                     rsx! {
-                        div { class: "modal", onclick: move |e| e.stop_propagation(),
+                        div { class: "modal",
+                            onclick: move |e| e.stop_propagation(),
+                            onmousedown: move |e| e.stop_propagation(),
                             h2 { "{t(lang, \"dlg.gone_title\")}" }
                             p { "{t(lang, \"dlg.gone_body\")}" }
                             p { class: "delete-path", "{shown}" }
@@ -161,7 +187,9 @@ pub fn DialogHost(
                 Dialog::ExternalChange { id, path } => {
                     let shown = path.display().to_string();
                     rsx! {
-                        div { class: "modal", onclick: move |e| e.stop_propagation(),
+                        div { class: "modal",
+                            onclick: move |e| e.stop_propagation(),
+                            onmousedown: move |e| e.stop_propagation(),
                             h2 { "{t(lang, \"dlg.reload_title\")}" }
                             p { "{t(lang, \"dlg.reload_body\")}" }
                             p { class: "delete-path", "{shown}" }
@@ -199,7 +227,9 @@ pub fn DialogHost(
                     let shown = path.display().to_string();
                     let to_delete = path.clone();
                     rsx! {
-                        div { class: "modal", onclick: move |e| e.stop_propagation(),
+                        div { class: "modal",
+                            onclick: move |e| e.stop_propagation(),
+                            onmousedown: move |e| e.stop_propagation(),
                             h2 { "{t(lang, \"dlg.delete_title\")}" }
                             p { "{t(lang, \"dlg.delete_body\")}" }
                             p { class: "delete-path", "{shown}" }
@@ -210,6 +240,7 @@ pub fn DialogHost(
                         }
                     }
                 },
+            }
             }
         }
     }
@@ -230,7 +261,9 @@ fn InfoDialog(lang: Lang, on_close: EventHandler<()>) -> Element {
     let developer = format!("© {}", version::DEVELOPER_NAME);
     let icon = info_icon_src();
     rsx! {
-        div { class: "modal info-dialog", onclick: move |e| e.stop_propagation(),
+        div { class: "modal info-dialog",
+            onclick: move |e| e.stop_propagation(),
+            onmousedown: move |e| e.stop_propagation(),
             h2 { "{t(lang, \"dlg.info\")}" }
             img { class: "app-icon", src: "{icon}", alt: "{version::APP_NAME}" }
             div { class: "app-title", "{version::APP_NAME}" }
@@ -268,6 +301,7 @@ fn ImageGrabber(
         div {
             class: "modal image-grabber",
             onclick: move |e| e.stop_propagation(),
+            onmousedown: move |e| e.stop_propagation(),
             ondragenter: move |e| e.prevent_default(),
             ondragover: move |e| e.prevent_default(),
             ondrop: move |e| {
@@ -364,6 +398,7 @@ fn PathGrabber(
         div {
             class: "modal image-grabber",
             onclick: move |e| e.stop_propagation(),
+            onmousedown: move |e| e.stop_propagation(),
             ondragenter: move |e| e.prevent_default(),
             ondragover: move |e| e.prevent_default(),
             ondrop: move |e| {
@@ -440,6 +475,7 @@ fn LinkPrompt(
         div {
             class: "modal link-prompt",
             onclick: move |e| e.stop_propagation(),
+            onmousedown: move |e| e.stop_propagation(),
             h2 { "{t(lang, \"dlg.link_title\")}" }
             label { class: "field",
                 span { "{t(lang, \"dlg.link_text\")}" }
@@ -510,6 +546,7 @@ fn NamePrompt(
         div {
             class: "modal",
             onclick: move |e| e.stop_propagation(),
+            onmousedown: move |e| e.stop_propagation(),
             onkeydown: move |e| {
                 if e.key() == Key::Escape { on_cancel.call(()); }
                 if e.key() == Key::Enter { on_ok.call(name()); }
@@ -546,6 +583,7 @@ fn WidthPrompt(
         div {
             class: "modal",
             onclick: move |e| e.stop_propagation(),
+            onmousedown: move |e| e.stop_propagation(),
             onkeydown: move |e| {
                 if e.key() == Key::Escape { on_cancel.call(()); }
             },
@@ -575,7 +613,7 @@ fn WidthPrompt(
                         let n = width().parse::<u32>().unwrap_or(px).clamp(400, 4000);
                         on_ok.call((limited(), n));
                     },
-                    "{t(lang, \"dlg.close\")}"
+                    "{t(lang, \"dlg.ok\")}"
                 }
             }
         }
