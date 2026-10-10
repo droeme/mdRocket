@@ -33,7 +33,7 @@ pub fn markdown_to_html(markdown: &str, base_dir: Option<&Path>) -> String {
     let html_out = sanitize(&html_out);
     // WebView2 does not reliably fetch custom-protocol img URLs. Embed the bytes
     // the same way HTML export does; keep the original path in data-md-src.
-    inline_local_images(&html_out)
+    inline_local_images_ex(&html_out, base_dir, false)
 }
 
 fn inject_src_lines(markdown: &str, html: String) -> String {
@@ -291,7 +291,13 @@ pub fn local_path_for_src(url: &str) -> Option<PathBuf> {
 }
 
 /// Replace local `src` with a data URI and remember the file path in `data-md-src`.
-pub fn inline_local_images(html: &str) -> String {
+/// `file_fallback`: if the file is larger than the data-URI cap, use a `file://` URL
+/// (HTML/PDF export). Preview leaves leftover `mdasset` URLs in place.
+pub fn inline_local_images_ex(
+    html: &str,
+    base_dir: Option<&Path>,
+    file_fallback: bool,
+) -> String {
     let mut out = String::with_capacity(html.len());
     let mut pos = 0usize;
     let lower = html.to_ascii_lowercase();
@@ -302,32 +308,52 @@ pub fn inline_local_images(html: &str) -> String {
             .find('>')
             .map(|i| start + i + 1)
             .unwrap_or(html.len());
-        out.push_str(&inline_one_img(&html[start..end]));
+        out.push_str(&inline_one_img(&html[start..end], base_dir, file_fallback));
         pos = end;
     }
     out.push_str(&html[pos..]);
     out
 }
 
-fn inline_one_img(tag: &str) -> String {
+pub fn file_url_for_path(path: &Path) -> String {
+    let p = crate::fs::io::display_path(path).replace('\\', "/");
+    if p.starts_with('/') {
+        format!("file://{p}")
+    } else {
+        format!("file:///{p}")
+    }
+}
+
+fn inline_one_img(tag: &str, base_dir: Option<&Path>, file_fallback: bool) -> String {
     let Some(src) = quoted_attr(tag, "src") else {
         return tag.to_string();
     };
     let Some(path) = local_path_for_src(&src) else {
         return tag.to_string();
     };
-    let Some(data) = load_data_uri_from_path(&path) else {
-        return tag.to_string();
-    };
     let md = quoted_attr(tag, "data-md-src").unwrap_or_else(|| {
-        crate::fs::io::display_path(&path).replace('\\', "/")
+        crate::fs::io::markdown_rel_path(&path, base_dir)
     });
-    let mut t = replace_quoted_attr(tag, "src", &data);
-    if quoted_attr(&t, "data-md-src").is_none() {
-        if let Some(gt) = t.rfind('>') {
-            let md_esc = md.replace('"', "&quot;");
-            t.insert_str(gt, &format!(" data-md-src=\"{md_esc}\""));
+    let new_src = match load_data_uri_from_path(&path) {
+        Some(data) => data,
+        None if file_fallback => file_url_for_path(&path),
+        None => {
+            return with_data_md_src(tag, &md);
         }
+    };
+    let mut t = replace_quoted_attr(tag, "src", &new_src);
+    t = with_data_md_src(&t, &md);
+    t
+}
+
+fn with_data_md_src(tag: &str, md: &str) -> String {
+    if quoted_attr(tag, "data-md-src").is_some() {
+        return tag.to_string();
+    }
+    let mut t = tag.to_string();
+    if let Some(gt) = t.rfind('>') {
+        let md_esc = md.replace('"', "&quot;");
+        t.insert_str(gt, &format!(" data-md-src=\"{md_esc}\""));
     }
     t
 }
@@ -521,5 +547,28 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("data-md-src="), "{html}");
+    }
+
+    #[test]
+    fn relative_image_keeps_relative_data_md_src() {
+        let dir = std::env::temp_dir().join("mdrocket_rel_img_src");
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("dot.png");
+        std::fs::write(&img, tiny_png()).unwrap();
+        let html = markdown_to_html("![hi](dot.png)", Some(&dir));
+        assert!(html.contains("data:image/png;base64,"), "{html}");
+        assert!(
+            html.contains("data-md-src=\"dot.png\""),
+            "expected relative dest, got {html}"
+        );
+        assert!(!html.contains("\\\\?\\"), "{html}");
+    }
+
+    #[test]
+    fn file_url_uses_slash_path() {
+        let url = file_url_for_path(Path::new(r"D:\notes\foto.png"));
+        assert!(url.starts_with("file:///"), "{url}");
+        assert!(url.contains("D:/notes/foto.png") || url.contains("foto.png"), "{url}");
+        assert!(!url.contains('\\'), "{url}");
     }
 }

@@ -37,6 +37,26 @@ pub fn html_to_markdown_in(html: &str, base_dir: Option<&std::path::Path>) -> St
     canonicalize(&restored)
 }
 
+/// If the live WYSIWYG HTML still round-trips to the same Markdown as `origin`,
+/// keep `origin` byte-for-byte (blank lines, spacing, relative image paths).
+pub fn keep_source_if_view_roundtrip(
+    origin: &str,
+    live_html: &str,
+    base_dir: Option<&std::path::Path>,
+) -> String {
+    if origin.is_empty() {
+        return html_to_markdown_in(live_html, base_dir);
+    }
+    let rendered = crate::markdown::render::markdown_to_html(origin, base_dir);
+    let from_origin = html_to_markdown_in(&rendered, base_dir);
+    let from_live = html_to_markdown_in(live_html, base_dir);
+    if from_live.is_empty() || from_origin == from_live {
+        origin.to_string()
+    } else {
+        from_live
+    }
+}
+
 fn asset_urls_to_paths(html: &str, base_dir: Option<&std::path::Path>) -> String {
     let html = map_quoted_attr(html, "src=\"", |url| mdasset_attr_to_path(url, base_dir));
     map_quoted_attr(&html, "href=\"", |url| mdasset_attr_to_path(url, base_dir))
@@ -542,5 +562,31 @@ mod tests {
         let md = html_to_markdown(html);
         assert!(md.contains("![hi](fotos/a.png)"), "{md}");
         assert!(!md.contains("data:"), "{md}");
+    }
+
+    #[test]
+    fn view_switch_keeps_blank_lines_and_relative_image() {
+        let origin = "# Titel\n\n\nzweiter Absatz\n";
+        let html = crate::markdown::render::markdown_to_html(origin, None);
+        let kept = keep_source_if_view_roundtrip(origin, &html, None);
+        assert_eq!(kept, origin);
+        let dir = std::env::temp_dir().join("mdrocket_roundtrip_img");
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("dot.png");
+        std::fs::write(
+            &img,
+            [
+                137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0,
+                0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 8, 153, 99,
+                248, 207, 192, 4, 0, 1, 1, 1, 0, 27, 182, 238, 86, 0, 0, 0, 0, 73, 69, 78, 68,
+                174, 66, 96, 130,
+            ],
+        )
+        .unwrap();
+        let origin = "![hi](dot.png)\n\ntext\n";
+        let html = crate::markdown::render::markdown_to_html(origin, Some(&dir));
+        let kept = keep_source_if_view_roundtrip(origin, &html, Some(&dir));
+        assert_eq!(kept, origin, "{kept}");
+        assert!(kept.contains("![hi](dot.png)"), "{kept}");
     }
 }

@@ -702,6 +702,17 @@ pub async fn clipboard_exec(cmd: &str) {
                 dioxus.send({ kind: 'wysiwyg' });
                 return;
             }
+            if (cmd === 'cut' && ta) {
+                const a = ta.selectionStart ?? 0;
+                const b = ta.selectionEnd ?? a;
+                if (a === b) {
+                    const v = ta.value;
+                    const lineStart = v.lastIndexOf('\n', Math.max(0, a - 1)) + 1;
+                    let lineEnd = v.indexOf('\n', a);
+                    if (lineEnd < 0) { lineEnd = v.length; } else { lineEnd += 1; }
+                    ta.setSelectionRange(lineStart, lineEnd);
+                }
+            }
             const sel = selectedSource();
             if (sel && navigator.clipboard && navigator.clipboard.writeText) {
                 try { await navigator.clipboard.writeText(sel); } catch (e) {}

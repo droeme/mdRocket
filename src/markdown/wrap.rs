@@ -332,6 +332,32 @@ pub fn move_line(text: &str, start: usize, end: usize, dir: i8) -> WrapResult {
     }
 }
 
+/// Delete the line that contains the caret (or the first line of a selection).
+/// Includes the trailing newline so the following line moves up.
+#[cfg(test)]
+pub fn cut_current_line(text: &str, start: usize, end: usize) -> WrapResult {
+    let (start, end) = ordered(start, end, text.len());
+    if start != end {
+        let new_text = format!("{}{}", &text[..start], &text[end..]);
+        return WrapResult {
+            text: new_text,
+            selection_start: start,
+            selection_end: start,
+        };
+    }
+    let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_end = match text[start..].find('\n') {
+        Some(i) => start + i + 1,
+        None => text.len(),
+    };
+    let new_text = format!("{}{}", &text[..line_start], &text[line_end..]);
+    WrapResult {
+        text: new_text,
+        selection_start: line_start,
+        selection_end: line_start,
+    }
+}
+
 pub fn gfm_table(rows: usize, cols: usize) -> String {
     let cols = cols.clamp(1, 20);
     let rows = rows.clamp(1, 50);
@@ -590,6 +616,19 @@ mod tests {
         assert_eq!(r.text, "b\na\nc");
         let r = move_line("a\nb\nc", 0, 0, 1);
         assert_eq!(r.text, "b\na\nc");
+    }
+
+    #[test]
+    fn cut_current_line_deletes_caret_line() {
+        let r = cut_current_line("a\nb\nc", 2, 2);
+        assert_eq!(r.text, "a\nc");
+        assert_eq!(r.selection_start, 2);
+        let r = cut_current_line("a\nb\nc", 0, 0);
+        assert_eq!(r.text, "b\nc");
+        let r = cut_current_line("hello", 2, 2);
+        assert_eq!(r.text, "");
+        let r = cut_current_line("ab\ncd", 1, 2);
+        assert_eq!(r.text, "a\ncd");
     }
 
     #[test]

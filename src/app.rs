@@ -3,7 +3,7 @@ use crate::config::{self};
 use crate::export::html::standalone_html;
 use crate::fs::{self, search::SearchHit, tree::FsNode};
 use crate::i18n::{t, Lang};
-use crate::markdown::html_to_md::html_to_markdown_in;
+use crate::markdown::html_to_md::keep_source_if_view_roundtrip;
 use crate::markdown::outline;
 use crate::markdown::render::{self, word_count};
 use crate::markdown::wrap::{self, byte_to_utf16, utf16_to_byte};
@@ -821,11 +821,17 @@ pub fn App() -> Element {
                 });
             }
             Command::Duplicate => {
+                if tabs().active_doc().is_some_and(|d| d.readonly) {
+                    return;
+                }
                 apply_source_transform(&mut editor_text, &mut tabs, &mut cursor, workspace().view_mode, |t, a, b| {
                     crate::markdown::wrap::duplicate_range(t, a, b)
                 });
             }
             Command::MoveLine { dir } => {
+                if tabs().active_doc().is_some_and(|d| d.readonly) {
+                    return;
+                }
                 apply_source_transform(&mut editor_text, &mut tabs, &mut cursor, workspace().view_mode, move |t, a, b| {
                     crate::markdown::wrap::move_line(t, a, b, dir)
                 });
@@ -1443,6 +1449,9 @@ pub fn App() -> Element {
                                 });
                             },
                             on_replace: move |rep: String| {
+                                if readonly {
+                                    return;
+                                }
                                 let q = find_query();
                                 if q.is_empty() { return; }
                                 let mut text = editor_text();
@@ -1459,7 +1468,7 @@ pub fn App() -> Element {
                             },
                         }
                     }
-                    ui::tabs::TabStrip { tabs: tset.clone(), live_text: text.clone(), lang, on_cmd }
+                    ui::tabs::TabStrip { tabs: tset.clone(), live_text: text.clone(), lang, on_cmd, wysiwyg_dirty: wysiwyg_dirty() }
                     if tset.docs.is_empty() {
                     div { class: "empty-editor",
                         div { "{t(lang, \"tabs.empty\")}" }
@@ -1581,32 +1590,9 @@ pub fn App() -> Element {
                                     if ignore_wysiwyg() || applying_hist() {
                                         return;
                                     }
+                                    // Keep Markdown as source of truth. Convert only on flush
+                                    // (view switch / save) so a no-op roundtrip stays byte-exact.
                                     wysiwyg_dirty.set(true);
-                                    let seed_gen = wysiwyg_gen();
-                                    spawn(async move {
-                                        if ignore_wysiwyg() || applying_hist() || wysiwyg_gen() != seed_gen {
-                                            return;
-                                        }
-                                        if let Some(html) = ui::editor::wysiwyg_html().await {
-                                            if html.is_empty() {
-                                                return;
-                                            }
-                                            if ignore_wysiwyg() || applying_hist() || wysiwyg_gen() != seed_gen {
-                                                return;
-                                            }
-                                            let base = tabs()
-                                                .active_doc()
-                                                .and_then(|d| d.base_dir())
-                                                .map(|p| p.to_path_buf());
-                                            let md = html_to_markdown_in(&html, base.as_deref());
-                                            editor_text.set(md.clone());
-                                            tabs.with_mut(|t| {
-                                                if let Some(d) = t.active_doc_mut() {
-                                                    d.content = md;
-                                                }
-                                            });
-                                        }
-                                    });
                                 }
                             }
                         } else {
@@ -1945,7 +1931,7 @@ fn search_open_tabs(tabs: &TabSet, q: &str, case_s: bool) -> Vec<SearchHit> {
 fn handle_editor_drop(
     e: DragEvent,
     mut open_path: impl FnMut(PathBuf) + 'static,
-    dialog: Signal<Option<Dialog>>,
+    mut dialog: Signal<Option<Dialog>>,
     saved_snap: Signal<Option<ui::editor::SourceSnapshot>>,
     readonly: bool,
 ) {
@@ -1955,6 +1941,9 @@ fn handle_editor_drop(
         open_path(p);
     }
     if other.is_empty() || readonly {
+        if other.is_empty() && dialog().is_some_and(|d| d.is_file_insert()) {
+            dialog.set(None);
+        }
         spawn(async { ui::editor::hide_drop_caret().await; });
         return;
     }
@@ -2124,10 +2113,14 @@ async fn flush_wysiwyg_to_tabs(
         .active_doc()
         .and_then(|d| d.base_dir())
         .map(|p| p.to_path_buf());
-    let md = html_to_markdown_in(&html, base.as_deref());
+    let origin = editor_text();
+    let md = keep_source_if_view_roundtrip(&origin, &html, base.as_deref());
     editor_text.set(md.clone());
     tabs.with_mut(|t| {
         if let Some(d) = t.active_doc_mut() {
+            if md != d.content {
+                d.push_history(&md);
+            }
             d.content = md;
         }
     });
@@ -2362,11 +2355,17 @@ fn handle_key(
     let alt = mods.alt();
     match e.key() {
         Key::ArrowUp if !shift && !alt => {
+            if readonly {
+                return;
+            }
             e.prevent_default();
             on_cmd(Command::MoveLine { dir: -1 });
             return;
         }
         Key::ArrowDown if !shift && !alt => {
+            if readonly {
+                return;
+            }
             e.prevent_default();
             on_cmd(Command::MoveLine { dir: 1 });
             return;
@@ -2478,6 +2477,7 @@ fn handle_key(
             prefix: "~~",
             suffix: "~~",
         })),
+        ("x", false, false) => Some(Command::Cut),
         ("a", false, false) => Some(Command::SelectAll),
         _ => None,
     };
@@ -2491,6 +2491,7 @@ fn handle_key(
                     | Command::Paste
                     | Command::DeleteSelection
                     | Command::Duplicate
+                    | Command::MoveLine { .. }
                     | Command::Format(_)
                     | Command::InsertTable { .. }
             )

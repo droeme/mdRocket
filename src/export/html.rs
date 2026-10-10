@@ -1,4 +1,4 @@
-use crate::markdown::render::{inline_local_images, markdown_to_html};
+use crate::markdown::render::{inline_local_images_ex, markdown_to_html};
 use std::path::Path;
 
 const PRINT_CSS: &str = r#"
@@ -16,7 +16,7 @@ img { max-width: 100%; }
 
 pub fn standalone_html(markdown: &str, title: &str, base_dir: Option<&Path>) -> String {
     let body = markdown_to_html(markdown, base_dir);
-    let body = inline_local_images(&body);
+    let body = inline_local_images_ex(&body, base_dir, true);
     format!(
         r#"<!DOCTYPE html>
 <html lang="de">
