@@ -11,6 +11,7 @@ use std::path::PathBuf;
 #[component]
 pub fn Sidebar(
     mode: SidebarMode,
+    loading: bool,
     lang: Lang,
     folder_label: String,
     tree: Vec<FsNode>,
@@ -83,6 +84,9 @@ pub fn Sidebar(
                 }
             }
             div { class: "sidebar-body",
+                if loading {
+                    div { class: "sidebar-loading", "{t(lang, \"status.loading\")}" }
+                }
                 match mode {
                     SidebarMode::Files => rsx! {
                         if !folder_label.is_empty() {

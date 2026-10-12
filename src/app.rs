@@ -1377,6 +1377,7 @@ pub fn App() -> Element {
                 if w.sidebar_visible {
                     ui::sidebar::Sidebar {
                         mode: w.sidebar_mode,
+                        loading: tree_loading(),
                         lang,
                         folder_label: w.root.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
                         tree: tree(),
@@ -1433,9 +1434,6 @@ pub fn App() -> Element {
                     }
                 }
                 div { class: "main-col",
-                    if tree_loading() {
-                        div { class: "loading-overlay", "{t(lang, \"status.loading\")}" }
-                    }
                     ui::toolbar::Toolbar { lang, view: w.view_mode, find_open: find_open(), on_cmd, open: menu_open, readonly, active_id: active_id() }
                     if find_open() {
                         FindBar {
@@ -1593,16 +1591,19 @@ pub fn App() -> Element {
                                             r#"
                                             const split = document.querySelector('.split');
                                             const source = document.querySelector('.source-pane');
-                                            if (!split || !source) { dioxus.send(null); return; }
+                                            const root = document.querySelector('.app-root');
+                                            if (!split || !source || !root) { dioxus.send(null); return; }
+                                            source.style.removeProperty('flex');
                                             const r = split.getBoundingClientRect();
                                             const move = (ev) => {
                                                 const ratio = Math.min(0.8, Math.max(0.2, (ev.clientX - r.left) / r.width));
-                                                source.style.flex = '0 0 ' + (ratio * 100) + '%';
+                                                root.style.setProperty('--split-pct', (ratio * 100) + '%');
                                                 window.__splitRatio = ratio;
                                             };
                                             const up = () => {
                                                 window.removeEventListener('mousemove', move);
                                                 window.removeEventListener('mouseup', up);
+                                                source.style.removeProperty('flex');
                                                 dioxus.send(window.__splitRatio != null ? window.__splitRatio : 0.5);
                                             };
                                             window.addEventListener('mousemove', move);

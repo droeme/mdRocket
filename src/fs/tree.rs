@@ -193,9 +193,6 @@ pub fn read_dir_nodes(dir: &Path) -> Vec<FsNode> {
         if is_dir && is_hidden_dir(&name) {
             continue;
         }
-        if is_dir && !dir_has_notes(&path) {
-            continue;
-        }
         if !is_dir && !is_editable(&path) {
             continue;
         }
@@ -257,21 +254,29 @@ pub fn dir_fingerprint(dir: &Path) -> String {
 }
 
 fn collect_fingerprint(dir: &Path, items: &mut Vec<String>, depth: u8) {
-    if depth > 8 {
+    if depth > 4 || items.len() >= 4000 {
         return;
     }
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
     for entry in rd.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_dir() {
+        if items.len() >= 4000 {
+            return;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
             if is_hidden_dir(&name) || (name.starts_with('.') && name != ".gitignore") {
                 continue;
             }
-            collect_fingerprint(&path, items, depth + 1);
-        } else if is_editable(&path) {
+            collect_fingerprint(&entry.path(), items, depth + 1);
+        } else {
+            let path = entry.path();
+            if !is_editable(&path) {
+                continue;
+            }
             let meta = entry.metadata().ok();
             let mtime = meta
                 .as_ref()
