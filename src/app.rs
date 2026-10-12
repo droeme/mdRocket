@@ -203,6 +203,7 @@ pub fn App() -> Element {
         c.language = config().language;
         c.theme = config().theme;
         c.sidebar_visible = w.sidebar_visible;
+        c.preview_visible = w.preview_visible;
         c.sidebar_mode = w.sidebar_mode;
         c.view_mode = w.view_mode;
         c.sidebar_width = w.sidebar_width;
@@ -840,6 +841,12 @@ pub fn App() -> Element {
                 if tabs().active_doc().is_some_and(|d| d.readonly) {
                     return;
                 }
+                if workspace().view_mode == ViewMode::Wysiwyg {
+                    spawn(async move {
+                        ui::editor::wysiwyg_exec("undo", "").await;
+                    });
+                    return;
+                }
                 let text = tabs.with_mut(|t| {
                     let d = t.active_doc_mut()?;
                     if d.hist_idx <= 0 {
@@ -869,6 +876,12 @@ pub fn App() -> Element {
             }
             Command::Redo => {
                 if tabs().active_doc().is_some_and(|d| d.readonly) {
+                    return;
+                }
+                if workspace().view_mode == ViewMode::Wysiwyg {
+                    spawn(async move {
+                        ui::editor::wysiwyg_exec("redo", "").await;
+                    });
                     return;
                 }
                 let text = tabs.with_mut(|t| {
@@ -1012,6 +1025,13 @@ pub fn App() -> Element {
             }
             Command::ToggleSidebar => {
                 workspace.write().sidebar_visible = !workspace().sidebar_visible;
+                persist();
+            }
+            Command::TogglePreview => {
+                if workspace().view_mode != ViewMode::Split {
+                    return;
+                }
+                workspace.write().preview_visible = !workspace().preview_visible;
                 persist();
             }
             Command::SetSidebarMode(mode) => {
@@ -1274,6 +1294,7 @@ pub fn App() -> Element {
     let (line, col) = cursor();
     let outline = outline::build_outline(&text);
     let split_class = match w.view_mode {
+        ViewMode::Split if !w.preview_visible => "split preview-collapsed",
         ViewMode::Split => "split",
         ViewMode::Wysiwyg => "split wysiwyg-only",
     };
@@ -1281,8 +1302,11 @@ pub fn App() -> Element {
     let sidebar_w = w.sidebar_width.max(140.0);
     let split_pct = (w.split_ratio.clamp(0.2, 0.8) * 100.0).round();
     let readonly = tset.active_doc().is_some_and(|d| d.readonly);
-    let can_undo = tset.active_doc().is_some_and(|d| d.hist_idx > 0);
-    let can_redo = tset.active_doc().is_some_and(|d| (d.hist_idx + 1) < d.history.len() as isize);
+    let wysiwyg = w.view_mode == ViewMode::Wysiwyg;
+    let can_undo = tset.active_doc().is_some()
+        && (wysiwyg || tset.active_doc().is_some_and(|d| d.hist_idx > 0));
+    let can_redo = tset.active_doc().is_some()
+        && (wysiwyg || tset.active_doc().is_some_and(|d| (d.hist_idx + 1) < d.history.len() as isize));
     let content_max = if config().content_width_limit {
         format!("{}px", config().content_width_px)
     } else {
@@ -1462,14 +1486,39 @@ pub fn App() -> Element {
                                 let mut text = editor_text();
                                 if let Some(pos) = text.find(&q) {
                                     text.replace_range(pos..pos + q.len(), &rep);
-                                    tabs.with_mut(|t| {
-                                        if let Some(d) = t.active_doc_mut() {
-                                            d.content.clone_from(&text);
-                                            d.push_history(&text);
-                                        }
-                                    });
-                                    editor_text.set(text);
+                                    apply_find_replace(
+                                        text,
+                                        &mut editor_text,
+                                        &mut tabs,
+                                        &mut wysiwyg_seed,
+                                        &mut wysiwyg_gen,
+                                        &mut wysiwyg_dirty,
+                                        workspace().view_mode,
+                                        workspace().root.as_deref(),
+                                    );
                                 }
+                            },
+                            on_replace_all: move |rep: String| {
+                                if readonly {
+                                    return;
+                                }
+                                let q = find_query();
+                                if q.is_empty() { return; }
+                                let (text, n) = fs::search::replace_all(&editor_text(), &q, &rep);
+                                if n == 0 {
+                                    return;
+                                }
+                                apply_find_replace(
+                                    text,
+                                    &mut editor_text,
+                                    &mut tabs,
+                                    &mut wysiwyg_seed,
+                                    &mut wysiwyg_gen,
+                                    &mut wysiwyg_dirty,
+                                    workspace().view_mode,
+                                    workspace().root.as_deref(),
+                                );
+                                find_idx.set(0);
                             },
                         }
                     }
@@ -1602,6 +1651,18 @@ pub fn App() -> Element {
                             }
                         } else {
                             ui::preview::Preview { html }
+                            div { class: "preview-rail",
+                                button {
+                                    class: "preview-toggle",
+                                    title: if w.preview_visible {
+                                        t(lang, "view.preview_hide")
+                                    } else {
+                                        t(lang, "view.preview_show")
+                                    },
+                                    onclick: move |_| on_cmd(Command::TogglePreview),
+                                    if w.preview_visible { "»" } else { "«" }
+                                }
+                            }
                         }
                     }
                     }
@@ -1899,6 +1960,31 @@ fn apply_source_transform(
         );
         let _ = view;
     });
+}
+
+fn apply_find_replace(
+    text: String,
+    editor_text: &mut Signal<String>,
+    tabs: &mut Signal<TabSet>,
+    wysiwyg_seed: &mut Signal<String>,
+    wysiwyg_gen: &mut Signal<u32>,
+    wysiwyg_dirty: &mut Signal<bool>,
+    view: ViewMode,
+    workspace_root: Option<&Path>,
+) {
+    tabs.with_mut(|t| {
+        if let Some(d) = t.active_doc_mut() {
+            d.content.clone_from(&text);
+            d.push_history(&text);
+        }
+    });
+    editor_text.set(text.clone());
+    if view == ViewMode::Wysiwyg {
+        let html = preview_html(&tabs(), &text, workspace_root);
+        wysiwyg_seed.set(html);
+        wysiwyg_gen.set(wysiwyg_gen() + 1);
+        wysiwyg_dirty.set(false);
+    }
 }
 
 fn hits_in_text(path: &Path, text: &str, q: &str, case_s: bool) -> Vec<SearchHit> {
@@ -2595,6 +2681,7 @@ fn MenuBar(
                 {item("view.wysiwyg", "Ctrl+Shift+W", Command::SetViewMode(ViewMode::Wysiwyg))}
                 div { class: "sep" }
                 {item("view.sidebar", "Ctrl+\\", Command::ToggleSidebar)}
+                {item("view.preview", "", Command::TogglePreview)}
                 {item("view.content_width", "", Command::ShowContentWidth)}
             }
             Menu { lang, id: "help", title: "menu.help", open,
@@ -2667,6 +2754,7 @@ fn FindBar(
     on_next: EventHandler<()>,
     on_prev: EventHandler<()>,
     on_replace: EventHandler<String>,
+    on_replace_all: EventHandler<String>,
 ) -> Element {
     let mut rep = use_signal(String::new);
     let pos = if total == 0 { 0 } else { index + 1 };
@@ -2698,6 +2786,7 @@ fn FindBar(
                 oninput: move |e| rep.set(e.value()),
             }
             button { onclick: move |_| on_replace.call(rep()), "{t(lang, \"dlg.replace\")}" }
+            button { onclick: move |_| on_replace_all.call(rep()), "{t(lang, \"dlg.replace_all\")}" }
             button { onclick: move |_| on_close.call(()), "×" }
         }
     }

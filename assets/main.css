@@ -526,6 +526,38 @@ button:disabled { opacity: 0.45; cursor: default; }
   min-width: 160px;
 }
 .preview-pane { background: var(--bg-preview); flex: 1; }
+.split.preview-collapsed .preview-pane,
+.split.preview-collapsed .split-resizer {
+  display: none;
+}
+.split.preview-collapsed .source-pane {
+  flex: 1;
+  min-width: 0;
+}
+.preview-rail {
+  width: 22px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-activity);
+  border-left: 1px solid var(--border);
+}
+.preview-toggle {
+  width: 20px;
+  height: 36px;
+  border-radius: 6px;
+  color: var(--fg-muted);
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+}
+.preview-toggle:hover {
+  color: var(--fg-strong);
+  background: var(--bg-hover);
+}
+.split.wysiwyg-only .preview-rail { display: none; }
 .split.wysiwyg-only .wysiwyg-pane { flex: 1; }
 .split.wysiwyg-only {
   justify-content: stretch;

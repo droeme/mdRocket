@@ -107,6 +107,15 @@ fn truncate(s: &str, max: usize) -> String {
     out
 }
 
+/// Replace every non-overlapping occurrence of `query` (literal, case-sensitive).
+pub fn replace_all(text: &str, query: &str, replacement: &str) -> (String, usize) {
+    if query.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let count = text.matches(query).count();
+    (text.replace(query, replacement), count)
+}
+
 pub fn find_in_text(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize, usize)> {
     if query.is_empty() {
         return Vec::new();
@@ -145,5 +154,18 @@ mod tests {
         assert_eq!(hits.len(), 2);
         let hits = find_in_text("Hello\nhello", "hello", true);
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn replace_all_literal() {
+        let (out, n) = replace_all("aa ba aa", "aa", "x");
+        assert_eq!(out, "x ba x");
+        assert_eq!(n, 2);
+        let (out, n) = replace_all("hello", "", "x");
+        assert_eq!(out, "hello");
+        assert_eq!(n, 0);
+        let (out, n) = replace_all("aaa", "aa", "b");
+        assert_eq!(out, "ba");
+        assert_eq!(n, 1);
     }
 }

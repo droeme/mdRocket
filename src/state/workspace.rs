@@ -30,6 +30,7 @@ impl<'de> Deserialize<'de> for ViewMode {
 pub struct Workspace {
     pub root: Option<PathBuf>,
     pub sidebar_visible: bool,
+    pub preview_visible: bool,
     pub sidebar_mode: SidebarMode,
     pub view_mode: ViewMode,
     pub sidebar_width: f32,
@@ -41,6 +42,7 @@ impl Workspace {
         Self {
             root: cfg.last_folder.clone(),
             sidebar_visible: cfg.sidebar_visible,
+            preview_visible: cfg.preview_visible,
             sidebar_mode: cfg.sidebar_mode,
             view_mode: cfg.view_mode,
             sidebar_width: cfg.sidebar_width,

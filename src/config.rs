@@ -34,6 +34,8 @@ pub struct AppConfig {
     pub language: Lang,
     pub theme: Theme,
     pub sidebar_visible: bool,
+    #[serde(default = "default_true")]
+    pub preview_visible: bool,
     pub sidebar_mode: SidebarMode,
     pub view_mode: ViewMode,
     pub sidebar_width: f32,
@@ -69,6 +71,9 @@ fn default_window_h() -> f64 {
 fn default_content_width() -> u32 {
     1180
 }
+fn default_true() -> bool {
+    true
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -76,6 +81,7 @@ impl Default for AppConfig {
             language: Lang::De,
             theme: Theme::Dark,
             sidebar_visible: true,
+            preview_visible: true,
             sidebar_mode: SidebarMode::Files,
             view_mode: ViewMode::Split,
             sidebar_width: 260.0,

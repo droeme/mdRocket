@@ -38,6 +38,7 @@ pub enum Command {
     Duplicate,
     MoveLine { dir: i8 },
     ToggleSidebar,
+    TogglePreview,
     SetSidebarMode(SidebarMode),
     SetViewMode(ViewMode),
     FindInFile,
