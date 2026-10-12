@@ -588,13 +588,13 @@ fn WidthPrompt(
                 if e.key() == Key::Escape { on_cancel.call(()); }
             },
             h2 { "{t(lang, \"view.content_width\")}" }
-            label { class: "field",
-                span { "{t(lang, \"view.content_width_limit\")}" }
+            label { class: "field field-check",
                 input {
                     r#type: "checkbox",
                     checked: limited(),
                     onchange: move |_| limited.set(!limited()),
                 }
+                span { "{t(lang, \"view.content_width_limit\")}" }
             }
             label { class: "field",
                 span { "{t(lang, \"view.content_width_px\")}" }

@@ -808,6 +808,27 @@ mark.search-hl {
   border-radius: 4px;
   font-size: 13px;
 }
+.modal .field-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.modal .field-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  background: none;
+  border: none;
+}
+.modal .field input:disabled {
+  opacity: 0.45;
+  background: var(--bg-sidebar);
+  color: var(--fg-muted);
+  cursor: not-allowed;
+}
 .drop-zone {
   border: 1px dashed var(--border);
   border-radius: 8px;
