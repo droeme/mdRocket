@@ -68,6 +68,10 @@ pub fn App() -> Element {
     let ignore_wysiwyg = use_signal(|| false);
     let mut exporting = use_signal(|| None::<&'static str>);
 
+    dioxus::desktop::use_asset_handler("mdasset", |request, responder| {
+        crate::respond_mdasset_route(request.uri().path(), responder);
+    });
+
     use_hook(|| {
         let mut t = tabs.write();
         if let Some(root) = workspace.read().root.clone() {
@@ -2329,8 +2333,7 @@ fn apply_image_insert(
             let p = Path::new(&src);
             let img_src = if p.exists() {
                 let canon = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-                render::load_data_uri_from_path(&canon)
-                    .unwrap_or_else(|| render::mdasset_url(&canon))
+                render::mdasset_url(&canon)
             } else {
                 src.clone()
             };

@@ -30,10 +30,8 @@ pub fn markdown_to_html(markdown: &str, base_dir: Option<&Path>) -> String {
 
     let html_out = inject_src_lines(markdown, html_out);
     let html_out = rewrite_local_urls(&html_out, base_dir);
-    let html_out = sanitize(&html_out);
-    // WebView2 does not reliably fetch custom-protocol img URLs. Embed the bytes
-    // the same way HTML export does; keep the original path in data-md-src.
-    inline_local_images_ex(&html_out, base_dir, false)
+    let html_out = stamp_img_md_src(&html_out, base_dir);
+    sanitize(&html_out)
 }
 
 fn inject_src_lines(markdown: &str, html: String) -> String {
@@ -105,38 +103,48 @@ fn rewrite_one(url: &str, base: Option<&Path>) -> String {
     mdasset_url(&p)
 }
 
-/// WebView2 only intercepts `{http}://{protocol}.*` for custom protocols, not `mdasset:` in `<img src>`.
-/// See wry `work_around_uri_prefix`. Linux/macOS keep the native scheme.
+/// Same-origin path on the Dioxus document (`http://dioxus.index.html/mdasset/…`).
+/// A separate `mdasset:` / `http://mdasset.*` host never loads in WebView2 `<img>`
+/// (Chromium treats `*.localhost` as loopback; huge `data:` URIs in the VDOM fail too).
 pub fn mdasset_url(path: &Path) -> String {
-    #[cfg(windows)]
-    {
-        // Same host shape as dioxus (`http://dioxus.index.html/`). `*.localhost`
-        // is resolved to loopback by Chromium and never hits the wry filter.
-        format!("http://mdasset.index.html/{}", path_to_url(path))
-    }
-    #[cfg(not(windows))]
-    {
-        format!("mdasset://localhost/{}", path_to_url(path))
-    }
+    format!("/mdasset/{}", path_to_url(path))
 }
 
 pub fn is_mdasset_url(url: &str) -> bool {
-    url.starts_with("http://mdasset.")
-        || url.starts_with("https://mdasset.")
-        || url.starts_with("mdasset:")
+    strip_mdasset_prefix(url).is_some()
+}
+
+fn strip_mdasset_prefix(url: &str) -> Option<&str> {
+    const PREFIXES: &[&str] = &[
+        "/mdasset/",
+        "http://dioxus.index.html/mdasset/",
+        "https://dioxus.index.html/mdasset/",
+        "dioxus://index.html/mdasset/",
+        "http://dioxus.localhost/mdasset/",
+        "https://dioxus.localhost/mdasset/",
+        "http://mdasset.index.html/",
+        "https://mdasset.index.html/",
+        "http://mdasset.localhost/",
+        "https://mdasset.localhost/",
+        "mdasset://index.html/",
+        "mdasset://localhost/",
+        "mdasset:///",
+        "mdasset://",
+    ];
+    PREFIXES.iter().find_map(|p| url.strip_prefix(p))
 }
 
 pub fn path_from_mdasset_url(url: &str) -> Option<PathBuf> {
-    let rest = url
-        .strip_prefix("http://mdasset.index.html/")
-        .or_else(|| url.strip_prefix("https://mdasset.index.html/"))
-        .or_else(|| url.strip_prefix("http://mdasset.localhost/"))
-        .or_else(|| url.strip_prefix("https://mdasset.localhost/"))
-        .or_else(|| url.strip_prefix("mdasset://index.html/"))
-        .or_else(|| url.strip_prefix("mdasset://localhost/"))
-        .or_else(|| url.strip_prefix("mdasset:///"))
-        .or_else(|| url.strip_prefix("mdasset://"))?;
-    Some(url_to_path(rest))
+    Some(url_to_path(strip_mdasset_prefix(url)?))
+}
+
+/// Path from a Dioxus same-origin asset request (`/mdasset/…`).
+pub fn path_from_mdasset_route(uri_path: &str) -> PathBuf {
+    let rest = uri_path
+        .strip_prefix("/mdasset/")
+        .or_else(|| uri_path.strip_prefix("mdasset/"))
+        .unwrap_or_else(|| uri_path.trim_start_matches('/'));
+    url_to_path(rest)
 }
 
 /// Path from a wry custom-protocol request after the http workaround is reverted.
@@ -288,6 +296,39 @@ pub fn local_path_for_src(url: &str) -> Option<PathBuf> {
         PathBuf::from(url)
     };
     path.is_file().then_some(path)
+}
+
+/// Remember the original markdown dest on each local `<img>` so html→md stays relative.
+fn stamp_img_md_src(html: &str, base_dir: Option<&Path>) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0usize;
+    let lower = html.to_ascii_lowercase();
+    while let Some(rel) = lower[pos..].find("<img") {
+        let start = pos + rel;
+        out.push_str(&html[pos..start]);
+        let end = html[start..]
+            .find('>')
+            .map(|i| start + i + 1)
+            .unwrap_or(html.len());
+        out.push_str(&stamp_one_img(&html[start..end], base_dir));
+        pos = end;
+    }
+    out.push_str(&html[pos..]);
+    out
+}
+
+fn stamp_one_img(tag: &str, base_dir: Option<&Path>) -> String {
+    if quoted_attr(tag, "data-md-src").is_some() {
+        return tag.to_string();
+    }
+    let Some(src) = quoted_attr(tag, "src") else {
+        return tag.to_string();
+    };
+    let Some(path) = local_path_for_src(&src) else {
+        return tag.to_string();
+    };
+    let md = crate::fs::io::markdown_rel_path(&path, base_dir);
+    with_data_md_src(tag, &md)
 }
 
 /// Replace local `src` with a data URI and remember the file path in `data-md-src`.
@@ -474,21 +515,17 @@ mod tests {
     fn mdasset_url_is_webview2_workaround() {
         let p = PathBuf::from(r"D:\notes\foto.png");
         let url = mdasset_url(&p);
-        #[cfg(windows)]
-        {
-            assert!(url.starts_with("http://mdasset.index.html/"), "{url}");
-            assert!(
-                url.contains("D%3A/notes/foto.png") || url.contains("D:/notes/foto.png"),
-                "{url}"
-            );
-            assert!(!url.contains('?') || url.contains("%3F"), "{url}");
-        }
-        #[cfg(not(windows))]
-        {
-            assert!(url.starts_with("mdasset://localhost/"), "{url}");
-        }
+        assert!(url.starts_with("/mdasset/"), "{url}");
+        assert!(
+            url.contains("D%3A/notes/foto.png") || url.contains("D:/notes/foto.png"),
+            "{url}"
+        );
+        assert!(!url.contains('?') || url.contains("%3F"), "{url}");
         let back = path_from_mdasset_url(&url).expect("roundtrip");
         assert!(back.ends_with("foto.png"));
+        let via_abs = path_from_mdasset_url(&format!("http://dioxus.index.html{url}"))
+            .expect("absolute same-origin");
+        assert!(via_abs.ends_with("foto.png"));
     }
 
     #[test]
@@ -512,7 +549,8 @@ mod tests {
         let dest = img.to_string_lossy().replace('\\', "/");
         let html = markdown_to_html(&format!("![hi]({dest})"), None);
         assert!(html.contains("<img"), "{html}");
-        assert!(html.contains("data:image/png;base64,"), "{html}");
+        assert!(html.contains("/mdasset/"), "{html}");
+        assert!(!html.contains("data:image/png;base64,"), "{html}");
         assert!(html.contains("data-md-src="), "{html}");
     }
 
@@ -541,12 +579,18 @@ mod tests {
         let dest = img.to_string_lossy().replace('\\', "/");
         let html = markdown_to_html(&format!("![hi]({dest})"), img.parent());
         assert!(html.contains("<img"), "{html}");
-        assert!(html.contains("data:image/png;base64,"), "{html}");
+        assert!(html.contains("/mdasset/"), "{html}");
+        assert!(!html.contains("data:image/png;base64,"), "{html}");
         assert!(
             !html.contains("\\\\?\\") && !html.contains("//?/"),
             "{html}"
         );
         assert!(html.contains("data-md-src="), "{html}");
+        let route = path_from_mdasset_route(
+            html.split("src=\"").nth(1).and_then(|s| s.split('"').next()).unwrap_or(""),
+        );
+        let bytes = std::fs::read(&route).unwrap_or_else(|_| std::fs::read(&img).unwrap());
+        assert_eq!(bytes, tiny_png(), "route={route:?} html={html}");
     }
 
     #[test]
@@ -556,7 +600,8 @@ mod tests {
         let img = dir.join("dot.png");
         std::fs::write(&img, tiny_png()).unwrap();
         let html = markdown_to_html("![hi](dot.png)", Some(&dir));
-        assert!(html.contains("data:image/png;base64,"), "{html}");
+        assert!(html.contains("/mdasset/"), "{html}");
+        assert!(!html.contains("data:image/png;base64,"), "{html}");
         assert!(
             html.contains("data-md-src=\"dot.png\""),
             "expected relative dest, got {html}"

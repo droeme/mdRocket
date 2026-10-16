@@ -557,6 +557,15 @@ mod tests {
     }
 
     #[test]
+    fn img_same_origin_mdasset_becomes_markdown_image() {
+        let html = r#"<p><img src="/mdasset/D%3A/notes/foto.png" alt="hi"></p>"#;
+        let md = html_to_markdown(html);
+        assert!(md.contains("![hi]"), "{md}");
+        assert!(md.contains("foto.png"), "{md}");
+        assert!(!md.contains("mdasset"), "{md}");
+    }
+
+    #[test]
     fn img_data_md_src_becomes_path() {
         let html = r#"<p><img src="data:image/png;base64,aaa" alt="hi" data-md-src="fotos/a.png"></p>"#;
         let md = html_to_markdown(html);

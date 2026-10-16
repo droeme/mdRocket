@@ -14,7 +14,7 @@ mod ui;
 mod version;
 mod watch;
 
-use crate::markdown::render::path_from_mdasset_request_parts;
+use crate::markdown::render::{path_from_mdasset_request_parts, path_from_mdasset_route};
 use dioxus::desktop::tao::dpi::{LogicalSize, PhysicalPosition};
 use dioxus::desktop::tao::window::{Icon, Theme};
 use dioxus::desktop::{Config, WindowBuilder, WindowCloseBehaviour};
@@ -166,31 +166,58 @@ fn apply_native_chrome(window: &dioxus::desktop::tao::window::Window, dark: bool
     }
 }
 
+pub(crate) fn respond_mdasset_route(
+    uri_path: &str,
+    responder: dioxus::desktop::wry::RequestAsyncResponder,
+) {
+    let path = path_from_mdasset_route(uri_path);
+    responder.respond(mdasset_file_response(&path));
+}
+
+fn mdasset_file_response(path: &std::path::Path) -> dioxus::desktop::wry::http::Response<Vec<u8>> {
+    use dioxus::desktop::wry::http::{header, Response, StatusCode};
+
+    let ok = path.is_file();
+    let body = if ok {
+        stdfs::read(path).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mime = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
+    let len = body.len();
+    Response::builder()
+        .status(if ok {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        })
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .body(body)
+        .unwrap_or_else(|_| {
+            Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(Vec::new())
+                .expect("empty response")
+        })
+}
+
 fn serve_mdasset(
     request: dioxus::desktop::wry::http::Request<Vec<u8>>,
 ) -> dioxus::desktop::wry::http::Response<Cow<'static, [u8]>> {
-    use dioxus::desktop::wry::http::{header, Response, StatusCode};
+    use dioxus::desktop::wry::http::Response;
 
     let path = path_from_mdasset_request_parts(
         request.uri().host(),
         request.uri().path(),
         request.uri().query(),
     );
-    let body = stdfs::read(&path).unwrap_or_default();
-    let mime = mime_guess::from_path(&path)
-        .first_or_octet_stream()
-        .essence_str()
-        .to_string();
-    let ok = path.is_file();
-    Response::builder()
-        .status(if ok { StatusCode::OK } else { StatusCode::NOT_FOUND })
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .body(Cow::Owned(body))
-        .unwrap_or_else(|_| {
-            Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Cow::Owned(Vec::new()))
-                .expect("empty response")
-        })
+    let resp = mdasset_file_response(&path);
+    let (parts, body) = resp.into_parts();
+    Response::from_parts(parts, Cow::Owned(body))
 }
