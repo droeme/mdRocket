@@ -345,11 +345,15 @@ pub fn cut_current_line(text: &str, start: usize, end: usize) -> WrapResult {
             selection_end: start,
         };
     }
-    let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let mut line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_end = match text[start..].find('\n') {
         Some(i) => start + i + 1,
         None => text.len(),
     };
+    // Last empty line has no trailing newline: drop the preceding `\n` so the line disappears.
+    if line_start == line_end && line_start > 0 {
+        line_start -= 1;
+    }
     let new_text = format!("{}{}", &text[..line_start], &text[line_end..]);
     WrapResult {
         text: new_text,
@@ -629,6 +633,19 @@ mod tests {
         assert_eq!(r.text, "");
         let r = cut_current_line("ab\ncd", 1, 2);
         assert_eq!(r.text, "a\ncd");
+        let r = cut_current_line("a\n\nb", 2, 2);
+        assert_eq!(r.text, "a\nb");
+        assert_eq!(r.selection_start, 2);
+        let r = cut_current_line("\nb", 0, 0);
+        assert_eq!(r.text, "b");
+        assert_eq!(r.selection_start, 0);
+        let r = cut_current_line("a\n", 2, 2);
+        assert_eq!(r.text, "a");
+        assert_eq!(r.selection_start, 1);
+        let r = cut_current_line("a\n\n", 3, 3);
+        assert_eq!(r.text, "a\n");
+        let r = cut_current_line("", 0, 0);
+        assert_eq!(r.text, "");
     }
 
     #[test]

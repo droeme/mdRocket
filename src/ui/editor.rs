@@ -694,6 +694,19 @@ pub async fn clipboard_exec(cmd: &str) {
 
         if (cmd === 'copy' || cmd === 'cut') {
             if (wysOn) {
+                const selObj = window.getSelection && window.getSelection();
+                if (cmd === 'cut' && selObj && selObj.isCollapsed) {
+                    const node = selObj.anchorNode;
+                    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+                    const block = el && el.closest && el.closest('p,h1,h2,h3,h4,h5,h6,li,pre,blockquote');
+                    const root = document.querySelector('.wysiwyg-pane .md-body');
+                    if (block && root && root.contains(block)) {
+                        const range = document.createRange();
+                        range.selectNode(block);
+                        selObj.removeAllRanges();
+                        selObj.addRange(range);
+                    }
+                }
                 try { document.execCommand(cmd); } catch (e) {}
                 const sel = (window.getSelection && window.getSelection().toString()) || '';
                 if (sel && navigator.clipboard && navigator.clipboard.writeText) {
@@ -707,9 +720,16 @@ pub async fn clipboard_exec(cmd: &str) {
                 const b = ta.selectionEnd ?? a;
                 if (a === b) {
                     const v = ta.value;
-                    const lineStart = v.lastIndexOf('\n', Math.max(0, a - 1)) + 1;
+                    let lineStart = 0;
+                    if (a > 0) {
+                        const prev = v.lastIndexOf('\n', a - 1);
+                        lineStart = prev < 0 ? 0 : prev + 1;
+                    }
                     let lineEnd = v.indexOf('\n', a);
                     if (lineEnd < 0) { lineEnd = v.length; } else { lineEnd += 1; }
+                    if (lineStart === lineEnd && lineStart > 0) {
+                        lineStart -= 1;
+                    }
                     ta.setSelectionRange(lineStart, lineEnd);
                 }
             }
