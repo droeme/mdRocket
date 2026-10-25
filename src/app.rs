@@ -1031,6 +1031,11 @@ pub fn App() -> Element {
                             FormatAction::WrapBlock { .. } => {
                                 ui::editor::wysiwyg_toggle_code(true).await;
                             }
+                            FormatAction::PrefixLines {
+                                prefix: crate::markdown::wrap::LinePrefix::Heading(n),
+                            } => {
+                                ui::editor::wysiwyg_toggle_heading(*n).await;
+                            }
                             _ => {
                                 let (cmd, val) = wysiwyg_cmd(&action);
                                 ui::editor::wysiwyg_exec(&cmd, &val).await;
@@ -1141,16 +1146,8 @@ pub fn App() -> Element {
             Command::ExportHtml => begin_export(false),
             Command::ExportPdf => begin_export(true),
             Command::Print => {
-                let view = workspace().view_mode;
-                let root = workspace().root.clone();
-                let heading = crate::config::heading_hex(&config().heading_color)
-                    .unwrap_or_else(|| "#2f8bb4".to_string());
                 spawn(async move {
-                    if view == ViewMode::Wysiwyg {
-                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
-                    }
-                    let html = preview_html(&tabs(), &editor_text(), root.as_deref());
-                    dialog.set(Some(Dialog::PrintPreview { html, heading }));
+                    ui::editor::print_preview().await;
                 });
             }
             Command::SetTheme(th) => {

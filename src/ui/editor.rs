@@ -737,6 +737,17 @@ async fn run_wysiwyg_behaviors() {
         const pane = document.querySelector('.wysiwyg-pane');
         if (!el || !pane || el.__mdBehaviors) return;
         el.__mdBehaviors = true;
+        const rememberRange = () => {
+            const sel = window.getSelection();
+            if (!sel || !sel.rangeCount) return;
+            const r = sel.getRangeAt(0);
+            try {
+                if (r.startContainer && el.contains(r.startContainer)) window.__mdWysiwygRange = r.cloneRange();
+            } catch (e) {}
+        };
+        if (window.__mdRememberRange) document.removeEventListener('selectionchange', window.__mdRememberRange);
+        window.__mdRememberRange = rememberRange;
+        document.addEventListener('selectionchange', rememberRange);
         let host = document.getElementById('wysiwyg-carets');
         if (!host) {
             host = document.createElement('div');
@@ -915,6 +926,7 @@ async fn run_wysiwyg_behaviors() {
         });
         await new Promise((resolve) => {
             window.__mdWysiwygStop = () => {
+                document.removeEventListener('selectionchange', rememberRange);
                 window.removeEventListener('mousemove', onMove);
                 window.removeEventListener('mouseup', onUp);
                 resolve();
@@ -1006,10 +1018,24 @@ pub async fn wysiwyg_toggle_code(block: bool) {
         const block = !!req.block;
         const el = document.querySelector('.wysiwyg-pane .md-body');
         if (!el || el.getAttribute('contenteditable') === 'false') return;
-        try { el.focus(); } catch (e) {}
         const sel = window.getSelection();
-        if (!sel || !sel.rangeCount) return;
-        const range = sel.getRangeAt(0);
+        let range = null;
+        if (sel && sel.rangeCount) {
+            const live = sel.getRangeAt(0);
+            if (el.contains(live.startContainer)) range = live;
+        }
+        if (!range && window.__mdWysiwygRange) {
+            try {
+                if (el.contains(window.__mdWysiwygRange.startContainer)) range = window.__mdWysiwygRange;
+            } catch (e) {}
+        }
+        if (!range || !sel) return;
+        try { el.focus(); } catch (e) {}
+        try {
+            sel.removeAllRanges();
+            sel.addRange(range);
+            range = sel.getRangeAt(0);
+        } catch (e) { return; }
         let node = range.startContainer;
         const host = node && node.nodeType !== 1 ? node.parentElement : node;
         const place = (target, collapseEnd) => {
@@ -1086,16 +1112,141 @@ pub async fn wysiwyg_toggle_code(block: bool) {
     let _ = eval.send(serde_json::json!({ "block": block }));
 }
 
+/// One heading level, same as the source editor. The same button again turns it back into a paragraph.
+pub async fn wysiwyg_toggle_heading(level: u8) {
+    let level = level.clamp(1, 6);
+    let eval = document::eval(
+        r#"
+        const req = await dioxus.recv();
+        const level = Math.min(6, Math.max(1, req.level || 1));
+        const want = 'h' + level;
+        const el = document.querySelector('.wysiwyg-pane .md-body');
+        if (!el || el.getAttribute('contenteditable') === 'false') return;
+        const sel = window.getSelection();
+        let range = null;
+        if (sel && sel.rangeCount) {
+            const live = sel.getRangeAt(0);
+            if (el.contains(live.startContainer)) range = live;
+        }
+        if (!range && window.__mdWysiwygRange) {
+            try {
+                if (el.contains(window.__mdWysiwygRange.startContainer)) range = window.__mdWysiwygRange;
+            } catch (e) {}
+        }
+        if (!range || !sel) return;
+        try { el.focus(); } catch (e) {}
+        try {
+            sel.removeAllRanges();
+            sel.addRange(range);
+            range = sel.getRangeAt(0);
+        } catch (e) { return; }
+        const isBlock = (node) => {
+            if (!node || node === el || !node.tagName) return false;
+            const t = node.tagName.toLowerCase();
+            return t === 'p' || t === 'blockquote' || t === 'div' || /^h[1-6]$/.test(t);
+        };
+        const blockOf = (node) => {
+            let n = node && node.nodeType !== 1 ? node.parentElement : node;
+            while (n && n !== el) {
+                if (isBlock(n)) return n;
+                n = n.parentElement;
+            }
+            return null;
+        };
+        const listBlocks = () => {
+            const all = [];
+            const walk = (node) => {
+                for (const child of node.children) {
+                    if (isBlock(child)) all.push(child);
+                    walk(child);
+                }
+            };
+            walk(el);
+            return all;
+        };
+        let blocks = [];
+        const start = blockOf(range.startContainer);
+        const end = blockOf(range.endContainer);
+        if (start && (!end || start === end)) blocks = [start];
+        else if (start && end) {
+            const all = listBlocks();
+            let i0 = all.indexOf(start);
+            let i1 = all.indexOf(end);
+            if (i0 < 0 || i1 < 0) blocks = [start];
+            else {
+                if (i0 > i1) { const s = i0; i0 = i1; i1 = s; }
+                blocks = all.slice(i0, i1 + 1);
+            }
+        }
+        const swap = (node, tag) => {
+            if (node.tagName.toLowerCase() === tag) return node;
+            const next = document.createElement(tag);
+            while (node.firstChild) next.appendChild(node.firstChild);
+            if (!next.firstChild) next.appendChild(document.createElement('br'));
+            node.replaceWith(next);
+            return next;
+        };
+        let first = null;
+        if (!blocks.length) {
+            const h = document.createElement(want);
+            const text = range.toString();
+            h.textContent = text;
+            if (!text) h.appendChild(document.createElement('br'));
+            range.deleteContents();
+            range.insertNode(h);
+            first = h;
+        } else {
+            const undo = blocks.every((b) => b.tagName.toLowerCase() === want);
+            for (const b of blocks) {
+                const next = swap(b, undo ? 'p' : want);
+                if (!first) first = next;
+            }
+        }
+        if (first) {
+            const nr = document.createRange();
+            nr.selectNodeContents(first);
+            nr.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+            try { window.__mdWysiwygRange = nr.cloneRange(); } catch (e) {}
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        "#,
+    );
+    let _ = eval.send(serde_json::json!({ "level": level }));
+}
+
 pub async fn install_doc_links() {
     let mut eval = document::eval(
         r#"
         if (window.__mdDocLinks) return;
         window.__mdDocLinks = true;
-        document.addEventListener('click', (ev) => {
-            const pane = ev.target && ev.target.closest && ev.target.closest('.preview-pane, .wysiwyg-pane');
-            if (!pane) return;
+        const linkIn = (ev, selector) => {
+            const pane = ev.target && ev.target.closest && ev.target.closest(selector);
+            if (!pane) return null;
             const a = ev.target.closest && ev.target.closest('a');
-            if (!a || !pane.contains(a)) return;
+            if (!a || !pane.contains(a)) return null;
+            return a;
+        };
+        document.addEventListener('mousedown', (ev) => {
+            if (!linkIn(ev, '.wysiwyg-pane')) return;
+            const sel = window.getSelection();
+            const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+            ev.preventDefault();
+            const restore = () => {
+                if (!sel) return;
+                sel.removeAllRanges();
+                if (saved) sel.addRange(saved);
+            };
+            restore();
+            document.addEventListener('mouseup', function onUp() {
+                document.removeEventListener('mouseup', onUp, true);
+                restore();
+            }, true);
+        }, true);
+        document.addEventListener('click', (ev) => {
+            const a = linkIn(ev, '.preview-pane, .wysiwyg-pane');
+            if (!a) return;
             const href = a.getAttribute('href') || '';
             if (!href || href.charAt(0) === '#') return;
             ev.preventDefault();
