@@ -17,6 +17,9 @@ pub enum Dialog {
     Notice { title: String, body: String },
     RenameFs { path: std::path::PathBuf },
     ContentWidth { limit: bool, px: u32, heading: String },
+    /// In-app page preview. The system print dialog (and its printer) stays closed
+    /// until the user presses the print button.
+    PrintPreview { html: String, heading: String },
 }
 
 impl Dialog {
@@ -209,6 +212,31 @@ pub fn DialogHost(
                             value: current,
                             on_cancel: move |_| on_close.call(()),
                             on_ok: move |name: String| on_rename_fs.call((path.clone(), name)),
+                        }
+                    }
+                },
+                Dialog::PrintPreview { html, heading } => {
+                    let sheet_style = format!("--heading: {heading};");
+                    rsx! {
+                        div { class: "print-preview",
+                            div { class: "print-toolbar",
+                                h2 { "{t(lang, \"cmd.print_preview\")}" }
+                                div { class: "modal-actions",
+                                    button { onclick: move |_| on_close.call(()), "{t(lang, \"dlg.close\")}" }
+                                    button {
+                                        class: "primary",
+                                        onclick: move |_| {
+                                            spawn(async move {
+                                                crate::ui::editor::print_preview().await;
+                                            });
+                                        },
+                                        "{t(lang, \"cmd.print\")}"
+                                    }
+                                }
+                            }
+                            div { class: "print-sheet", style: "{sheet_style}",
+                                article { class: "md-body", dangerous_inner_html: "{html}" }
+                            }
                         }
                     }
                 },

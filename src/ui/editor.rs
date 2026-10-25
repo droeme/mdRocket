@@ -1597,7 +1597,7 @@ pub async fn insert_at_drop_caret(text: &str) -> bool {
     eval.recv::<bool>().await.ok().unwrap_or(false)
 }
 
-#[allow(dead_code)]
+/// System print dialog. Call this only from the in-app preview's print button.
 pub async fn print_preview() {
     let _ = document::eval("window.print();");
 }

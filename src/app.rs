@@ -1141,8 +1141,16 @@ pub fn App() -> Element {
             Command::ExportHtml => begin_export(false),
             Command::ExportPdf => begin_export(true),
             Command::Print => {
+                let view = workspace().view_mode;
+                let root = workspace().root.clone();
+                let heading = crate::config::heading_hex(&config().heading_color)
+                    .unwrap_or_else(|| "#2f8bb4".to_string());
                 spawn(async move {
-                    ui::editor::print_preview().await;
+                    if view == ViewMode::Wysiwyg {
+                        flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                    }
+                    let html = preview_html(&tabs(), &editor_text(), root.as_deref());
+                    dialog.set(Some(Dialog::PrintPreview { html, heading }));
                 });
             }
             Command::SetTheme(th) => {
@@ -1711,17 +1719,15 @@ pub fn App() -> Element {
                             }
                         } else {
                             ui::preview::Preview { html }
-                            div { class: "preview-rail",
-                                button {
-                                    class: "preview-toggle",
-                                    title: if w.preview_visible {
-                                        t(lang, "view.preview_hide")
-                                    } else {
-                                        t(lang, "view.preview_show")
-                                    },
-                                    onclick: move |_| on_cmd(Command::TogglePreview),
-                                    if w.preview_visible { "»" } else { "«" }
-                                }
+                            button {
+                                class: "preview-rail",
+                                title: if w.preview_visible {
+                                    t(lang, "view.preview_hide")
+                                } else {
+                                    t(lang, "view.preview_show")
+                                },
+                                onclick: move |_| on_cmd(Command::TogglePreview),
+                                if w.preview_visible { "»" } else { "«" }
                             }
                         }
                     }

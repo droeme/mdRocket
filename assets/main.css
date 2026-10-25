@@ -542,24 +542,22 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .preview-rail {
   width: 22px;
+  align-self: stretch;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-activity);
+  padding: 0;
+  border: none;
   border-left: 1px solid var(--border);
-}
-.preview-toggle {
-  width: 20px;
-  height: 36px;
-  border-radius: 6px;
+  border-radius: 0;
+  background: var(--bg-activity);
   color: var(--fg-muted);
-  display: grid;
-  place-items: center;
   font-size: 14px;
   line-height: 1;
+  cursor: pointer;
 }
-.preview-toggle:hover {
+.preview-rail:hover {
   color: var(--fg-strong);
   background: var(--bg-hover);
 }
@@ -1002,21 +1000,83 @@ mark.search-hl {
 .app-root.modal-open .wysiwyg-pane .md-body {
   pointer-events: none;
 }
+.modal-layer:has(.print-preview) {
+  width: min(940px, 96vw);
+  max-height: 94vh;
+}
+.print-preview {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 94vh;
+  background: #5c6370;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.print-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--bg);
+  color: var(--fg);
+  flex-shrink: 0;
+}
+.print-toolbar h2 { margin: 0; font-size: 15px; }
+.print-toolbar .modal-actions { margin: 0; }
+.print-sheet {
+  margin: 16px auto;
+  width: calc(100% - 32px);
+  background: #fff;
+  color: #111;
+  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.35);
+  overflow: auto;
+}
+.print-sheet .md-body {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  box-sizing: border-box;
+  color: #111;
+  background: #fff;
+}
+.print-sheet .md-body p,
+.print-sheet .md-body li,
+.print-sheet .md-body td,
+.print-sheet .md-body th { color: #111; }
+.print-sheet .md-body code,
+.print-sheet .md-body pre {
+  background: #f4f4f4;
+  color: #111;
+}
+.print-sheet .md-body a { color: #1a5fad; }
 @media print {
-  body * { visibility: hidden; }
-  .preview-pane, .preview-pane *,
-  .wysiwyg-pane, .wysiwyg-pane * {
-    visibility: visible;
-  }
-  .preview-pane, .wysiwyg-pane {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
+  @page { size: A4; margin: 14mm; }
+  .app-root > *:not(.modal-backdrop) { display: none !important; }
+  .modal-backdrop,
+  .modal-layer,
+  .print-preview,
+  .print-sheet {
+    position: static !important;
+    display: block !important;
+    inset: auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
     overflow: visible !important;
-    background: #fff;
+    background: #fff !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
   }
-  .md-body, .md-body p, .md-body li, .md-body td, .md-body th {
-    color: #111;
+  .print-toolbar { display: none !important; }
+  .print-sheet .md-body {
+    max-width: none !important;
+    width: 100% !important;
+    padding: 0 !important;
   }
 }
