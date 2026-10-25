@@ -13,9 +13,11 @@ pub fn html_to_markdown(html: &str) -> String {
 pub fn html_to_markdown_in(html: &str, base_dir: Option<&std::path::Path>) -> String {
     let html = restore_data_md_src(html);
     let html = asset_urls_to_paths(&html, base_dir);
+    let html = html.replace('\u{200b}', "");
     let (without_tables, tables) = extract_tables(&html);
+    let broken = protect_line_breaks(&without_tables);
     let protected = protect_text_spaces(
-        &without_tables
+        &broken
             .replace("<u>", U_OPEN)
             .replace("</u>", U_CLOSE)
             .replace("<U>", U_OPEN)
@@ -31,10 +33,48 @@ pub fn html_to_markdown_in(html: &str, base_dir: Option<&std::path::Path>) -> St
         &converted
             .replace(U_OPEN, "<u>")
             .replace(U_CLOSE, "</u>")
-            .replace(SP, " "),
+            .replace(SP, " ")
+            .replace('\u{E003}', "  \n"),
         &tables,
     );
     canonicalize(&restored)
+}
+
+/// `<br>` inside a paragraph is a single new line, same as Enter in the source editor.
+/// A new `<p>` would become a blank line and a much larger gap in the preview.
+fn protect_line_breaks(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0usize;
+    let mut in_pre = 0i32;
+    while i < html.len() {
+        let rest_l = &lower[i..];
+        if rest_l.starts_with("<pre") && tag_name_ended(rest_l.as_bytes().get(4).copied()) {
+            in_pre += 1;
+        } else if rest_l.starts_with("</pre>") && in_pre > 0 {
+            in_pre -= 1;
+        }
+        if in_pre == 0 {
+            if let Some(skip) = br_tag_len(rest_l) {
+                out.push('\u{E003}');
+                i += skip;
+                continue;
+            }
+        }
+        let ch = html[i..].chars().next().unwrap_or('\u{FFFD}');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn br_tag_len(lower: &str) -> Option<usize> {
+    for tag in ["<br>", "<br/>", "<br />"] {
+        if lower.starts_with(tag) {
+            return Some(tag.len());
+        }
+    }
+    None
 }
 
 /// If the live WYSIWYG HTML still round-trips to the same Markdown as `origin`,
@@ -442,6 +482,25 @@ fn replace_italic_underscores(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn br_stays_one_line_not_a_blank_paragraph() {
+        let md = html_to_markdown("<p>eins<br>zwei</p>");
+        assert!(md.contains("eins"), "{md}");
+        assert!(md.contains("zwei"), "{md}");
+        assert!(!md.contains("\n\n"), "{md}");
+        let html = crate::markdown::render::markdown_to_html(&md, None);
+        let low = html.to_ascii_lowercase();
+        assert!(low.contains("<br"), "{html}");
+        assert_eq!(low.matches("<p").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn inline_code_keeps_the_selected_word() {
+        let md = html_to_markdown("<p>vor <code>wort</code> nach</p>");
+        assert!(md.contains("`wort`"), "{md}");
+        assert!(!md.contains(">code<") && !md.contains(" code code"), "{md}");
+    }
 
     #[test]
     fn bold_italic_heading() {

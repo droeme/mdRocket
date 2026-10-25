@@ -216,6 +216,55 @@ fn toggle_list(line: &str, prefix: &str) -> String {
     }
 }
 
+/// If the caret sits on a list marker (or just after it), drop only that marker.
+/// The rest of the line stays; the caret does not join the previous line.
+/// The editor applies the same rule in JS; this function is the tested spec.
+#[cfg(test)]
+pub fn backspace_at_list_marker(text: &str, caret: usize) -> Option<WrapResult> {
+    let caret = caret.min(text.len());
+    let line_start = text[..caret].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_end = text[caret..]
+        .find('\n')
+        .map(|i| caret + i)
+        .unwrap_or(text.len());
+    let line = &text[line_start..line_end];
+    let marker = list_marker_len(line)?;
+    let at = caret - line_start;
+    if at > marker {
+        return None;
+    }
+    let new_text = format!(
+        "{}{}{}",
+        &text[..line_start],
+        &line[marker..],
+        &text[line_end..]
+    );
+    Some(WrapResult {
+        text: new_text,
+        selection_start: line_start,
+        selection_end: line_start,
+    })
+}
+
+#[cfg(test)]
+fn list_marker_len(line: &str) -> Option<usize> {
+    const FIXED: &[&str] = &["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ "];
+    for marker in FIXED {
+        if line.starts_with(marker) {
+            return Some(marker.len());
+        }
+    }
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && i + 2 <= bytes.len() && bytes[i] == b'.' && bytes[i + 1] == b' ' {
+        return Some(i + 2);
+    }
+    None
+}
+
 fn strip_list_marker(line: &str) -> Option<&str> {
     const MARKERS: &[&str] = &["- [ ] ", "- [x] ", "- [X] ", "* ", "- ", "+ "];
     for m in MARKERS {
@@ -646,6 +695,22 @@ mod tests {
         assert_eq!(r.text, "a\n");
         let r = cut_current_line("", 0, 0);
         assert_eq!(r.text, "");
+    }
+
+    #[test]
+    fn backspace_on_bullet_unindents_without_joining() {
+        let r = backspace_at_list_marker("- item\nnext", 2).unwrap();
+        assert_eq!(r.text, "item\nnext");
+        assert_eq!(r.selection_start, 0);
+        let r = backspace_at_list_marker("prev\n- item", 7).unwrap();
+        assert_eq!(r.text, "prev\nitem");
+        assert_eq!(r.selection_start, 5);
+        assert!(backspace_at_list_marker("- item", 4).is_none());
+        let r = backspace_at_list_marker("1. eins", 0).unwrap();
+        assert_eq!(r.text, "eins");
+        let r = backspace_at_list_marker("- [ ] task", 6).unwrap();
+        assert_eq!(r.text, "task");
+        assert!(backspace_at_list_marker("plain", 0).is_none());
     }
 
     #[test]

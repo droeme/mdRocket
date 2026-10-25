@@ -4,7 +4,7 @@ use std::path::Path;
 const PRINT_CSS: &str = r#"
 @page { size: A4; margin: 18mm; }
 html, body { background: #fff; color: #111; font-family: "Segoe UI", system-ui, sans-serif; line-height: 1.5; }
-h1, h2, h3 { page-break-after: avoid; }
+h1, h2, h3, h4, h5, h6 { page-break-after: avoid; color: #2f8bb4; }
 pre, table, blockquote { page-break-inside: avoid; }
 pre { background: #f4f4f4; padding: 12px; overflow: auto; }
 code { font-family: Consolas, "Cascadia Code", monospace; }
@@ -14,16 +14,25 @@ blockquote { border-left: 4px solid #888; margin: 0; padding: 0 12px; color: #44
 img { max-width: 100%; }
 "#;
 
-pub fn standalone_html(markdown: &str, title: &str, base_dir: Option<&Path>) -> String {
+pub fn standalone_html_colored(
+    markdown: &str,
+    title: &str,
+    base_dir: Option<&Path>,
+    heading_color: &str,
+) -> String {
     let body = markdown_to_html(markdown, base_dir);
     let body = inline_local_images_ex(&body, base_dir, true);
+    let css = match crate::config::heading_hex(heading_color) {
+        Some(hex) => PRINT_CSS.replace("color: #2f8bb4;", &format!("color: {hex};")),
+        None => PRINT_CSS.to_string(),
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="de">
 <head>
 <meta charset="utf-8">
 <title>{title}</title>
-<style>{PRINT_CSS}</style>
+<style>{css}</style>
 </head>
 <body>
 <article class="md-body">
@@ -32,7 +41,7 @@ pub fn standalone_html(markdown: &str, title: &str, base_dir: Option<&Path>) -> 
 </body>
 </html>"#,
         title = html_escape(title),
-        PRINT_CSS = PRINT_CSS,
+        css = css,
         body = body
     )
 }
@@ -50,7 +59,7 @@ mod tests {
 
     #[test]
     fn has_no_app_chrome() {
-        let html = standalone_html("# Hi", "Hi", None);
+        let html = standalone_html_colored("# Hi", "Hi", None, "");
         assert!(html.contains("<article"));
         assert!(!html.contains("activity-bar"));
         assert!(html.contains("@page"));
@@ -58,7 +67,7 @@ mod tests {
 
     #[test]
     fn keeps_remote_images() {
-        let html = standalone_html("![x](https://example.com/a.png)", "t", None);
+        let html = standalone_html_colored("![x](https://example.com/a.png)", "t", None, "");
         assert!(html.contains("https://example.com/a.png"), "{html}");
         assert!(!html.contains("mdasset"));
     }
@@ -78,7 +87,7 @@ mod tests {
         let img = dir.join("dot.png");
         std::fs::write(&img, tiny_png()).unwrap();
         let dest = img.to_string_lossy().replace('\\', "/");
-        let html = standalone_html(&format!("![x]({dest})"), "t", Some(&dir));
+        let html = standalone_html_colored(&format!("![x]({dest})"), "t", Some(&dir), "");
         assert!(html.contains("data:image/png;base64,"), "{html}");
         assert!(!html.contains("mdasset"), "{html}");
         assert!(!html.contains("http://mdasset"), "{html}");

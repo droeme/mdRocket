@@ -1,5 +1,4 @@
 use ignore::WalkBuilder;
-use regex::Regex;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,18 +22,11 @@ pub fn search_workspace(
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let matcher: Box<dyn Fn(&str) -> bool> = if regex {
+    if regex {
         let mut builder = regex::RegexBuilder::new(query);
         builder.case_insensitive(!case_sensitive);
-        let re: Regex = builder.build().map_err(|e| e.to_string())?;
-        Box::new(move |line: &str| re.is_match(line))
-    } else if case_sensitive {
-        let q = query.to_string();
-        Box::new(move |line: &str| line.contains(&q))
-    } else {
-        let q = query.to_lowercase();
-        Box::new(move |line: &str| line.to_lowercase().contains(&q))
-    };
+        builder.build().map_err(|e| e.to_string())?;
+    }
 
     let mut hits = Vec::new();
     let mut files = 0usize;
@@ -57,42 +49,22 @@ pub fn search_workspace(
         let Ok(text) = super::io::read_text(path) else {
             continue;
         };
-        for (i, line) in text.lines().enumerate() {
-            if matcher(line) {
-                let byte_line = if i == 0 {
-                    0
-                } else {
-                    text.char_indices()
-                        .filter(|(_, c)| *c == '\n')
-                        .nth(i - 1)
-                        .map(|(idx, _)| idx + 1)
-                        .unwrap_or(0)
-                };
-                let rel = match_offset(line, query, case_sensitive).unwrap_or(0);
-                let start = byte_line + rel;
-                let end = (start + query.len()).min(byte_line + line.len());
-                hits.push(SearchHit {
-                    path: path.to_path_buf(),
-                    line: i + 1,
-                    start,
-                    end,
-                    excerpt: truncate(line.trim(), 120),
-                });
-                if hits.len() >= max_hits {
-                    return Ok(hits);
-                }
+        let spans = find_matches(&text, query, case_sensitive, regex)?;
+        for (line, start, end) in spans {
+            let excerpt_line = text.lines().nth(line.saturating_sub(1)).unwrap_or("");
+            hits.push(SearchHit {
+                path: path.to_path_buf(),
+                line,
+                start,
+                end,
+                excerpt: truncate(excerpt_line.trim(), 120),
+            });
+            if hits.len() >= max_hits {
+                return Ok(hits);
             }
         }
     }
     Ok(hits)
-}
-
-fn match_offset(line: &str, query: &str, case_sensitive: bool) -> Option<usize> {
-    if case_sensitive {
-        line.find(query)
-    } else {
-        line.to_lowercase().find(&query.to_lowercase())
-    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -114,6 +86,34 @@ pub fn replace_all(text: &str, query: &str, replacement: &str) -> (String, usize
     }
     let count = text.matches(query).count();
     (text.replace(query, replacement), count)
+}
+
+/// `(line, start_byte, end_byte)`. `regex` uses the query as a Rust regex.
+/// Zero-width matches are skipped. An invalid pattern returns `Err`.
+pub fn find_matches(
+    text: &str,
+    query: &str,
+    case_sensitive: bool,
+    regex: bool,
+) -> Result<Vec<(usize, usize, usize)>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !regex {
+        return Ok(find_in_text(text, query, case_sensitive));
+    }
+    let mut builder = regex::RegexBuilder::new(query);
+    builder.case_insensitive(!case_sensitive);
+    let re = builder.build().map_err(|e| e.to_string())?;
+    let mut hits = Vec::new();
+    for m in re.find_iter(text) {
+        if m.start() == m.end() {
+            continue;
+        }
+        let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+        hits.push((line, m.start(), m.end()));
+    }
+    Ok(hits)
 }
 
 pub fn find_in_text(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize, usize)> {
@@ -154,6 +154,17 @@ mod tests {
         assert_eq!(hits.len(), 2);
         let hits = find_in_text("Hello\nhello", "hello", true);
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn regex_matches_text_not_the_pattern_source() {
+        let hits = find_matches("id 42 and 7", r"\d+", false, true).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(&"id 42 and 7"[hits[0].1..hits[0].2], "42");
+        assert_eq!(&"id 42 and 7"[hits[1].1..hits[1].2], "7");
+        let literal = find_matches(r"use \d+", r"\d+", true, false).unwrap();
+        assert_eq!(literal.len(), 1);
+        assert!(find_matches("abc", "(", false, true).is_err());
     }
 
     #[test]

@@ -32,6 +32,10 @@ fn is_pdf_file(path: &Path) -> bool {
     f.read_exact(&mut buf).is_ok() && &buf == b"%PDF-"
 }
 
+fn pdf_is_usable(path: &Path) -> bool {
+    is_pdf_file(path) && std::fs::metadata(path).is_ok_and(|m| m.len() > 400)
+}
+
 fn path_slash(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
@@ -55,44 +59,55 @@ fn print_html_chromium(html: &str, dest: &Path) -> bool {
         return false;
     }
     let pdf_arg = format!("--print-to-pdf={}", path_slash(&pdf_tmp));
-    let html_path_s = path_slash(&html_path);
     let html_url = file_url(&html_path);
-    let headless = ["--headless=old", "--headless=new", "--headless"];
-    let sources = [html_path_s.as_str(), html_url.as_str()];
+    let html_raw = path_slash(&html_path);
+    let profile = tmp_dir.join(format!("mdrocket-profile-{id}"));
+    let _ = std::fs::create_dir_all(&profile);
+    let profile_arg = format!("--user-data-dir={}", path_slash(&profile));
+    // A running Edge locks the default profile, so headless print exits without a file
+    // unless it gets its own user-data-dir. The process also often stays alive after
+    // the PDF is already written; accept the file even when the process is killed.
+    // file:// works on current Edge; the raw path is the fallback older headless used.
+    let attempts = [
+        ("--headless=new", html_url.as_str()),
+        ("--headless=old", html_raw.as_str()),
+        ("--headless", html_url.as_str()),
+    ];
     let mut ok = false;
-    'attempts: for hl in headless {
-        for src in sources {
-            if pdf_tmp.exists() {
-                let _ = std::fs::remove_file(&pdf_tmp);
-            }
-            let mut cmd = Command::new(&browser);
-            cmd.args([
-                hl,
-                "--disable-gpu",
-                "--disable-extensions",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--no-pdf-header-footer",
-                "--hide-scrollbars",
-                "--allow-file-access-from-files",
-                "--disable-popup-blocking",
-                "--noerrdialogs",
-                "--run-all-compositor-stages-before-draw",
-                "--virtual-time-budget=12000",
-                pdf_arg.as_str(),
-                src,
-            ]);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            if run_timeout(&mut cmd, Duration::from_secs(25)) && is_pdf_file(&pdf_tmp) {
-                ok = true;
-                break 'attempts;
-            }
+    'attempts: for (hl, src) in attempts {
+        if pdf_tmp.exists() {
+            let _ = std::fs::remove_file(&pdf_tmp);
+        }
+        let mut cmd = Command::new(&browser);
+        cmd.args([
+            hl,
+            "--disable-gpu",
+            "--disable-extensions",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-pdf-header-footer",
+            "--hide-scrollbars",
+            "--allow-file-access-from-files",
+            "--disable-popup-blocking",
+            "--noerrdialogs",
+            "--run-all-compositor-stages-before-draw",
+            "--virtual-time-budget=8000",
+            profile_arg.as_str(),
+            pdf_arg.as_str(),
+            src,
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let _ = run_timeout(&mut cmd, Duration::from_secs(20));
+        if pdf_is_usable(&pdf_tmp) {
+            ok = true;
+            break 'attempts;
         }
     }
+    let _ = std::fs::remove_dir_all(&profile);
     let _ = std::fs::remove_file(&html_path);
     if ok {
         let copied = std::fs::copy(&pdf_tmp, dest).is_ok();

@@ -18,6 +18,8 @@ pub fn SourceEditor(
     theme: Theme,
     lang: Lang,
     highlight: String,
+    search_regex: bool,
+    search_case: bool,
     readonly: bool,
     on_cmd: EventHandler<Command>,
     on_cursor: EventHandler<(usize, usize, usize)>,
@@ -25,7 +27,7 @@ pub fn SourceEditor(
     let _ = theme;
     let text = value();
     let line_count = text.lines().count().max(1);
-    let hl_html = highlight_html(&text, &highlight);
+    let hl_html = highlight_html(&text, &highlight, search_regex, search_case);
     let mut seeded = use_signal(|| false);
     let mut menu = use_signal(|| None::<(f64, f64)>);
 
@@ -56,6 +58,7 @@ pub fn SourceEditor(
                     class: "source-highlight",
                     dangerous_inner_html: "{hl_html}",
                 }
+                div { id: "col-carets", class: "col-carets" }
                 textarea {
                     id: "source-input",
                     class: "source-input",
@@ -65,6 +68,7 @@ pub fn SourceEditor(
                         let initial = value();
                         spawn(async move {
                             force_source_text(&initial).await;
+                            install_source_behaviors().await;
                             seeded.set(true);
                         });
                     },
@@ -177,7 +181,7 @@ pub async fn force_source_text(text: &str) {
     set_source_text_preserving_view(text, 0, 0, 0.0, 0.0).await;
 }
 
-fn highlight_html(text: &str, query: &str) -> String {
+fn highlight_html(text: &str, query: &str, regex: bool, case_sensitive: bool) -> String {
     let esc = |s: &str| {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -186,17 +190,41 @@ fn highlight_html(text: &str, query: &str) -> String {
     if query.is_empty() {
         return esc(text);
     }
-    let lower = text.to_lowercase();
-    let q = query.to_lowercase();
+    if regex {
+        let mut builder = regex::RegexBuilder::new(query);
+        builder.case_insensitive(!case_sensitive);
+        let Ok(re) = builder.build() else {
+            return esc(text);
+        };
+        let mut out = String::new();
+        let mut last = 0usize;
+        for m in re.find_iter(text) {
+            if m.start() == m.end() || m.start() < last {
+                continue;
+            }
+            out.push_str(&esc(&text[last..m.start()]));
+            out.push_str("<mark class=\"search-hl\">");
+            out.push_str(&esc(m.as_str()));
+            out.push_str("</mark>");
+            last = m.end();
+        }
+        out.push_str(&esc(&text[last..]));
+        return out;
+    }
+    let (hay, q) = if case_sensitive {
+        (text.to_string(), query.to_string())
+    } else {
+        (text.to_lowercase(), query.to_lowercase())
+    };
     if q.is_empty() {
         return esc(text);
     }
     let mut out = String::new();
     let mut i = 0usize;
-    while let Some(pos) = lower[i..].find(&q) {
+    while let Some(pos) = hay[i..].find(&q) {
         let abs = i + pos;
         out.push_str(&esc(&text[i..abs]));
-        let end = abs + query.len().min(text.len() - abs);
+        let end = (abs + query.len()).min(text.len());
         out.push_str("<mark class=\"search-hl\">");
         out.push_str(&esc(&text[abs..end]));
         out.push_str("</mark>");
@@ -453,6 +481,474 @@ pub async fn wysiwyg_setup() {
         "#,
     );
     spawn(run_wysiwyg_paste_hook());
+    spawn(run_wysiwyg_behaviors());
+}
+
+pub async fn install_source_behaviors() {
+    let _ = document::eval(
+        r#"
+        if (window.__mdSourceOff) { try { window.__mdSourceOff(); } catch (e) {} window.__mdSourceOff = null; }
+        const ta = document.getElementById('source-input');
+        if (!ta || ta.__mdBehaviors) return;
+        ta.__mdBehaviors = true;
+        const carets = document.getElementById('col-carets');
+        let col = null;
+        let drag = null;
+
+        const metrics = () => {
+            const cs = getComputedStyle(ta);
+            const lh = parseFloat(cs.lineHeight) || 21;
+            const canvas = metrics._c || (metrics._c = document.createElement('canvas'));
+            const ctx = canvas.getContext('2d');
+            ctx.font = cs.font;
+            const cw = ctx.measureText('0').width || 8.4;
+            const padTop = parseFloat(cs.paddingTop) || 0;
+            const padLeft = parseFloat(cs.paddingLeft) || 0;
+            return { lh, cw, padTop, padLeft, tab: parseInt(cs.tabSize, 10) || 4 };
+        };
+        const linesOf = (text) => text.split('\n');
+        const colAtX = (line, x, m) => {
+            let acc = 0;
+            let col = 0;
+            for (const ch of line) {
+                const w = ch === '\t' ? m.cw * m.tab : m.cw;
+                if (acc + w * 0.5 > x) return col;
+                acc += w;
+                col += 1;
+            }
+            return col;
+        };
+        const xAtCol = (line, col, m) => {
+            let acc = 0;
+            let i = 0;
+            for (const ch of line) {
+                if (i >= col) break;
+                acc += ch === '\t' ? m.cw * m.tab : m.cw;
+                i += 1;
+            }
+            return acc;
+        };
+        const pointFromEvent = (ev) => {
+            const m = metrics();
+            const r = ta.getBoundingClientRect();
+            const x = ev.clientX - r.left - m.padLeft + ta.scrollLeft;
+            const y = ev.clientY - r.top - m.padTop + ta.scrollTop;
+            const lines = linesOf(ta.value);
+            let line = Math.floor(y / m.lh);
+            if (line < 0) line = 0;
+            if (line > lines.length - 1) line = Math.max(0, lines.length - 1);
+            const raw = colAtX(lines[line] || '', Math.max(0, x), m);
+            const col = Math.min(raw, (lines[line] || '').length);
+            return { line, col };
+        };
+        const offsets = (text, carets) => {
+            const lines = linesOf(text);
+            return carets.map((c) => {
+                const line = Math.min(Math.max(0, c.line), Math.max(0, lines.length - 1));
+                let pos = 0;
+                for (let i = 0; i < line; i++) pos += lines[i].length + 1;
+                const col = Math.min(c.col, lines[line].length);
+                return { line, col, pos: pos + col };
+            }).sort((a, b) => b.pos - a.pos);
+        };
+        const draw = () => {
+            if (!carets) return;
+            carets.innerHTML = '';
+            if (!col || !col.carets.length) {
+                ta.style.caretColor = '';
+                return;
+            }
+            ta.style.caretColor = 'transparent';
+            const m = metrics();
+            const lines = linesOf(ta.value);
+            for (const c of col.carets) {
+                const line = lines[c.line] || '';
+                const colN = Math.min(c.col, line.length);
+                const d = document.createElement('div');
+                d.className = 'col-caret';
+                d.style.left = (m.padLeft + xAtCol(line, colN, m) - ta.scrollLeft) + 'px';
+                d.style.top = (m.padTop + c.line * m.lh - ta.scrollTop) + 'px';
+                d.style.height = m.lh + 'px';
+                carets.appendChild(d);
+            }
+        };
+        window.__mdColRedraw = draw;
+        const clearCol = () => { col = null; draw(); };
+        const setCol = (caretsList) => {
+            const seen = new Set();
+            const uniq = [];
+            for (const c of caretsList) {
+                const k = c.line + ':' + c.col;
+                if (seen.has(k)) continue;
+                seen.add(k);
+                uniq.push(c);
+            }
+            col = uniq.length > 1 ? { carets: uniq } : null;
+            draw();
+        };
+        const markerLen = (line) => {
+            const m = line.match(/^(?:- \[[ xX]\] |\d+\. |[-*+] )/);
+            return m ? m[0].length : 0;
+        };
+        const stripBullet = () => {
+            if (ta.readOnly || ta.selectionStart !== ta.selectionEnd) return false;
+            const v = ta.value;
+            const a = ta.selectionStart;
+            const lineStart = a === 0 ? 0 : v.lastIndexOf('\n', a - 1) + 1;
+            const nl = v.indexOf('\n', a);
+            const lineEnd = nl < 0 ? v.length : nl;
+            const line = v.slice(lineStart, lineEnd);
+            const mark = markerLen(line);
+            if (!mark || (a - lineStart) > mark) return false;
+            ta.value = v.slice(0, lineStart) + line.slice(mark) + v.slice(lineEnd);
+            ta.setSelectionRange(lineStart, lineStart);
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        };
+        const editCol = (kind, ch) => {
+            if (!col) return;
+            const text = ta.value;
+            const items = offsets(text, col.carets);
+            let out = text;
+            const next = col.carets.map((c) => ({ line: c.line, col: c.col }));
+            if (kind === 'insert') {
+                for (const it of items) {
+                    out = out.slice(0, it.pos) + ch + out.slice(it.pos);
+                }
+                for (const c of next) c.col += ch.length;
+            } else if (kind === 'backspace') {
+                for (const it of items) {
+                    if (it.col <= 0) continue;
+                    const cut = [...out.slice(0, it.pos)];
+                    cut.pop();
+                    const dropped = out.slice(0, it.pos).length - cut.join('').length;
+                    out = cut.join('') + out.slice(it.pos);
+                    const row = next.find((c) => c.line === it.line);
+                    if (row) row.col = Math.max(0, row.col - dropped);
+                }
+            } else if (kind === 'delete') {
+                for (const it of items) {
+                    if (it.pos >= out.length) continue;
+                    const rest = [...out.slice(it.pos)];
+                    rest.shift();
+                    out = out.slice(0, it.pos) + rest.join('');
+                }
+            }
+            ta.value = out;
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            col = { carets: next };
+            const first = offsets(out, next).at(-1);
+            if (first) ta.setSelectionRange(first.pos, first.pos);
+            draw();
+        };
+        const onMove = (ev) => {
+            if (!drag || ta.readOnly) return;
+            const m = metrics();
+            const r = ta.getBoundingClientRect();
+            const y0 = Math.min(drag.y, ev.clientY);
+            const y1 = Math.max(drag.y, ev.clientY);
+            const lines = linesOf(ta.value);
+            const list = [];
+            for (let y = y0; y <= y1 + 0.1; y += m.lh) {
+                const rel = y - r.top - m.padTop + ta.scrollTop;
+                let line = Math.floor(rel / m.lh);
+                if (line < 0) line = 0;
+                if (line > lines.length - 1) line = Math.max(0, lines.length - 1);
+                const x = ev.clientX - r.left - m.padLeft + ta.scrollLeft;
+                const raw = colAtX(lines[line] || '', Math.max(0, x), m);
+                const colN = Math.min(raw, (lines[line] || '').length);
+                list.push({ line, col: colN });
+            }
+            if (!list.length) list.push(pointFromEvent(ev));
+            setCol(list);
+        };
+        const onUp = () => { drag = null; };
+        ta.addEventListener('mousedown', (ev) => {
+            if (ta.readOnly) return;
+            if (!ev.altKey) { clearCol(); return; }
+            ev.preventDefault();
+            try { ta.focus({ preventScroll: true }); } catch (e) { try { ta.focus(); } catch (e2) {} }
+            const p = pointFromEvent(ev);
+            drag = { line: p.line, x: ev.clientX, y: ev.clientY };
+            setCol([p]);
+        });
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+        window.__mdSourceOff = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            if (window.__mdColRedraw === draw) window.__mdColRedraw = null;
+        };
+        ta.addEventListener('scroll', () => { if (window.__mdColRedraw) window.__mdColRedraw(); });
+        ta.addEventListener('keydown', (ev) => {
+            if (ta.readOnly) return;
+            if (!col && ev.key === 'Backspace' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                if (stripBullet()) { ev.preventDefault(); ev.stopPropagation(); }
+                return;
+            }
+            if (!col) return;
+            if (ev.key === 'Escape') { clearCol(); return; }
+            if (ev.key === 'Backspace' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                ev.preventDefault(); editCol('backspace'); return;
+            }
+            if (ev.key === 'Delete' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                ev.preventDefault(); editCol('delete'); return;
+            }
+            if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                ev.preventDefault(); editCol('insert', ev.key);
+            } else if (!ev.altKey && ev.key !== 'Shift') {
+                clearCol();
+            }
+        });
+        "#,
+    );
+}
+
+/// Browser undo inside the contenteditable. Returns false when the stack did
+/// nothing useful (typical right after a view switch), so the caller can use
+/// the document history instead.
+pub async fn wysiwyg_native_history(cmd: &str) -> bool {
+    let mut eval = document::eval(
+        r#"
+        const cmd = await dioxus.recv();
+        const el = document.querySelector('.wysiwyg-pane .md-body');
+        if (!el || el.getAttribute('contenteditable') === 'false') { dioxus.send(false); return; }
+        const before = el.innerHTML;
+        try { document.execCommand(cmd); } catch (e) {}
+        const after = el.innerHTML;
+        const blank = (s) => !s || !s.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+        if (blank(after) && !blank(before)) {
+            el.innerHTML = before;
+            dioxus.send(false);
+            return;
+        }
+        dioxus.send(before !== after);
+        "#,
+    );
+    let _ = eval.send(cmd);
+    eval.recv::<bool>().await.unwrap_or(false)
+}
+
+async fn run_wysiwyg_behaviors() {
+    let mut eval = document::eval(
+        r#"
+        if (window.__mdWysiwygStop) { try { window.__mdWysiwygStop(); } catch (e) {} window.__mdWysiwygStop = null; }
+        const el = document.querySelector('.wysiwyg-pane .md-body');
+        const pane = document.querySelector('.wysiwyg-pane');
+        if (!el || !pane || el.__mdBehaviors) return;
+        el.__mdBehaviors = true;
+        let host = document.getElementById('wysiwyg-carets');
+        if (!host) {
+            host = document.createElement('div');
+            host.id = 'wysiwyg-carets';
+            host.className = 'col-carets';
+            pane.appendChild(host);
+        }
+        let ranges = [];
+        let drag = null;
+        const editable = () => el.getAttribute('contenteditable') !== 'false';
+        const rangeAt = (x, y) => {
+            if (document.caretRangeFromPoint) return document.caretRangeFromPoint(x, y);
+            const pos = document.caretPositionFromPoint && document.caretPositionFromPoint(x, y);
+            if (!pos) return null;
+            const r = document.createRange();
+            r.setStart(pos.offsetNode, pos.offset);
+            r.collapse(true);
+            return r;
+        };
+        const samePos = (a, b) => a && b && a.startContainer === b.startContainer && a.startOffset === b.startOffset;
+        const draw = () => {
+            host.innerHTML = '';
+            if (!ranges.length) return;
+            const pr = pane.getBoundingClientRect();
+            for (const r of ranges) {
+                const br = r.getBoundingClientRect();
+                if (!br || (br.width === 0 && br.height === 0 && br.top === 0)) continue;
+                const d = document.createElement('div');
+                d.className = 'col-caret';
+                d.style.left = (br.left - pr.left + pane.scrollLeft) + 'px';
+                d.style.top = (br.top - pr.top + pane.scrollTop) + 'px';
+                d.style.height = Math.max(br.height, 18) + 'px';
+                host.appendChild(d);
+            }
+        };
+        const clearCol = () => { ranges = []; draw(); };
+        const collect = (x, y0, y1) => {
+            const lh = parseFloat(getComputedStyle(el).lineHeight) || 24;
+            const list = [];
+            const top = Math.min(y0, y1);
+            const bot = Math.max(y0, y1);
+            for (let y = top; y <= bot + 0.1; y += lh) {
+                const r = rangeAt(x, y);
+                if (!r || !el.contains(r.startContainer)) continue;
+                if (list.some((p) => samePos(p, r))) continue;
+                list.push(r);
+            }
+            ranges = list.length > 1 ? list : [];
+            draw();
+        };
+        const onMove = (ev) => {
+            if (!drag || !editable()) return;
+            collect(drag.x, drag.y, ev.clientY);
+        };
+        const onUp = () => { drag = null; };
+        pane.addEventListener('mousedown', (ev) => {
+            if (!editable()) return;
+            const a = ev.target.closest && ev.target.closest('a');
+            if (a && el.contains(a)) return;
+            if (!ev.altKey) { clearCol(); return; }
+            ev.preventDefault();
+            drag = { x: ev.clientX, y: ev.clientY };
+            collect(ev.clientX, ev.clientY, ev.clientY);
+        });
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+        const editRanges = (kind, ch) => {
+            const ordered = ranges.slice().sort((a, b) => b.compareBoundaryPoints(Range.START_TO_START, a));
+            for (const r of ordered) {
+                r.collapse(true);
+                if (kind === 'insert') {
+                    const n = document.createTextNode(ch);
+                    r.insertNode(n);
+                    r.setStartAfter(n);
+                    r.collapse(true);
+                } else if (kind === 'backspace') {
+                    try {
+                        if (r.startOffset > 0) {
+                            r.setStart(r.startContainer, r.startOffset - 1);
+                            r.deleteContents();
+                        }
+                    } catch (e) {}
+                    r.collapse(true);
+                } else if (kind === 'delete') {
+                    try {
+                        r.setEnd(r.startContainer, r.startOffset + 1);
+                        r.deleteContents();
+                    } catch (e) {}
+                    r.collapse(true);
+                }
+            }
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            draw();
+        };
+        el.addEventListener('keydown', (ev) => {
+            if (!editable()) return;
+            if (!ranges.length && ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                const sel = window.getSelection();
+                if (!sel || !sel.rangeCount) return;
+                let node = sel.anchorNode;
+                const host = node && node.nodeType !== 1 ? node.parentElement : node;
+                if (host && host.closest('pre, li, table, h1, h2, h3, h4, h5, h6')) return;
+                ev.preventDefault();
+                let broke = false;
+                try { broke = document.execCommand('insertLineBreak'); } catch (e) {}
+                if (!broke) {
+                    const r = sel.getRangeAt(0);
+                    r.deleteContents();
+                    const br = document.createElement('br');
+                    r.insertNode(br);
+                    r.setStartAfter(br);
+                    r.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(r);
+                }
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return;
+            }
+            if (!ranges.length && ev.key === 'Backspace' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                const sel = window.getSelection();
+                if (!sel || !sel.isCollapsed || !sel.rangeCount) return;
+                let node = sel.anchorNode;
+                if (node && node.nodeType !== 1) node = node.parentElement;
+                const li = node && node.closest && node.closest('li');
+                if (!li || !el.contains(li)) return;
+                const cur = sel.getRangeAt(0);
+                if (cur.startContainer !== li && !li.contains(cur.startContainer)) return;
+                const before = document.createRange();
+                try {
+                    before.selectNodeContents(li);
+                    before.setEnd(cur.startContainer, cur.startOffset);
+                } catch (e) { return; }
+                const lead = (before.cloneContents().textContent || '').replace(/\u00a0/g, ' ').trim();
+                if (lead) return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                const p = document.createElement('p');
+                while (li.firstChild) p.appendChild(li.firstChild);
+                if (!p.childNodes.length) p.appendChild(document.createElement('br'));
+                const list = li.parentElement;
+                const parent = list && list.parentElement;
+                if (parent) {
+                    const following = [];
+                    for (let n = li.nextSibling; n; n = n.nextSibling) following.push(n);
+                    li.remove();
+                    const rest = document.createElement(list.tagName);
+                    for (const n of following) rest.appendChild(n);
+                    const hasRest = !!rest.querySelector('li');
+                    const hasPrev = !!list.querySelector('li');
+                    if (!hasPrev && !hasRest) list.replaceWith(p);
+                    else if (!hasPrev) { list.replaceWith(p); p.after(rest); }
+                    else if (hasRest) { list.after(p); p.after(rest); }
+                    else list.after(p);
+                }
+                const nr = document.createRange();
+                nr.setStart(p, 0);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return;
+            }
+            if (!ranges.length) return;
+            if (ev.key === 'Escape') { clearCol(); return; }
+            if (ev.key === 'Backspace' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                ev.preventDefault(); editRanges('backspace'); return;
+            }
+            if (ev.key === 'Delete' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                ev.preventDefault(); editRanges('delete'); return;
+            }
+            if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+                ev.preventDefault(); editRanges('insert', ev.key);
+            } else if (!ev.altKey && ev.key !== 'Shift') {
+                clearCol();
+            }
+        });
+        await new Promise((resolve) => {
+            window.__mdWysiwygStop = () => {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+                resolve();
+            };
+        });
+        "#,
+    );
+    loop {
+        #[derive(serde::Deserialize, Default)]
+        struct Msg {
+            #[serde(default)]
+            kind: String,
+            #[serde(default)]
+            href: String,
+        }
+        let Ok(msg) = eval.recv::<Msg>().await else {
+            break;
+        };
+        if msg.kind == "open" {
+            open_href(&msg.href);
+        }
+    }
+}
+
+fn open_href(url: &str) {
+    let u = url.trim();
+    if u.is_empty() || u.starts_with('#') {
+        return;
+    }
+    let lower = u.to_ascii_lowercase();
+    if lower.starts_with("javascript:") || lower.starts_with("data:") {
+        return;
+    }
+    let _ = open::that(u);
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -502,6 +998,130 @@ async fn apply_wysiwyg_clipboard(html: &str, text: &str) {
     wysiwyg_exec("insertHTML", &insert).await;
 }
 
+/// Same rule as the source editor: wrap the selection, and click again to remove it.
+pub async fn wysiwyg_toggle_code(block: bool) {
+    let eval = document::eval(
+        r#"
+        const req = await dioxus.recv();
+        const block = !!req.block;
+        const el = document.querySelector('.wysiwyg-pane .md-body');
+        if (!el || el.getAttribute('contenteditable') === 'false') return;
+        try { el.focus(); } catch (e) {}
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount) return;
+        const range = sel.getRangeAt(0);
+        let node = range.startContainer;
+        const host = node && node.nodeType !== 1 ? node.parentElement : node;
+        const place = (target, collapseEnd) => {
+            const nr = document.createRange();
+            nr.selectNodeContents(target);
+            nr.collapse(collapseEnd === false ? false : true);
+            if (collapseEnd === 'all') {
+                nr.selectNodeContents(target);
+            }
+            sel.removeAllRanges();
+            sel.addRange(nr);
+        };
+        if (block) {
+            const pre = host && host.closest && host.closest('pre');
+            if (pre && el.contains(pre)) {
+                const text = (pre.innerText || '').replace(/\n$/, '');
+                const p = document.createElement('p');
+                const lines = text.split('\n');
+                if (!lines.length || (lines.length === 1 && !lines[0])) {
+                    p.appendChild(document.createElement('br'));
+                } else {
+                    lines.forEach((line, i) => {
+                        if (i) p.appendChild(document.createElement('br'));
+                        p.appendChild(document.createTextNode(line));
+                    });
+                }
+                pre.replaceWith(p);
+                place(p, false);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return;
+            }
+            const text = range.toString();
+            const pre = document.createElement('pre');
+            const code = document.createElement('code');
+            code.textContent = text;
+            pre.appendChild(code);
+            range.deleteContents();
+            range.insertNode(pre);
+            place(code, text ? 'all' : false);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+        }
+        const inline = host && host.closest && host.closest('code');
+        const inPre = inline && inline.closest && inline.closest('pre');
+        const inside = (box) => box && box.contains(range.startContainer) && box.contains(range.endContainer);
+        if (inline && el.contains(inline) && !inPre && inside(inline)) {
+            const text = (inline.textContent || '').replace(/\u200b/g, '');
+            const tn = document.createTextNode(text);
+            inline.replaceWith(tn);
+            const nr = document.createRange();
+            nr.setStart(tn, text.length);
+            nr.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+        }
+        const text = range.toString();
+        const code = document.createElement('code');
+        code.textContent = text.length ? text : '\u200b';
+        range.deleteContents();
+        range.insertNode(code);
+        if (text.length) place(code, 'all');
+        else {
+            const nr = document.createRange();
+            nr.setStart(code.firstChild, 0);
+            nr.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        "#,
+    );
+    let _ = eval.send(serde_json::json!({ "block": block }));
+}
+
+pub async fn install_doc_links() {
+    let mut eval = document::eval(
+        r#"
+        if (window.__mdDocLinks) return;
+        window.__mdDocLinks = true;
+        document.addEventListener('click', (ev) => {
+            const pane = ev.target && ev.target.closest && ev.target.closest('.preview-pane, .wysiwyg-pane');
+            if (!pane) return;
+            const a = ev.target.closest && ev.target.closest('a');
+            if (!a || !pane.contains(a)) return;
+            const href = a.getAttribute('href') || '';
+            if (!href || href.charAt(0) === '#') return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            dioxus.send({ kind: 'open', href });
+        }, true);
+        await new Promise((resolve) => { window.__mdDocLinksStop = resolve; });
+        "#,
+    );
+    loop {
+        #[derive(serde::Deserialize, Default)]
+        struct Msg {
+            #[serde(default)]
+            kind: String,
+            #[serde(default)]
+            href: String,
+        }
+        let Ok(msg) = eval.recv::<Msg>().await else {
+            break;
+        };
+        if msg.kind == "open" {
+            open_href(&msg.href);
+        }
+    }
+}
+
 pub async fn wysiwyg_exec(cmd: &str, val: &str) {
     let eval = document::eval(
         r#"
@@ -509,19 +1129,29 @@ pub async fn wysiwyg_exec(cmd: &str, val: &str) {
         try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) {}
         const el = document.querySelector('.wysiwyg-pane .md-body');
         if (el) { try { el.focus(); } catch (e) {} }
-        const arg = (p.val === undefined || p.val === "") ? null : p.val;
+        let arg = (p.val === undefined || p.val === "") ? null : p.val;
+        if (p.cmd === 'formatBlock' && arg) {
+            const want = String(arg).replace(/[<>]/g, '').toLowerCase();
+            const sel = window.getSelection();
+            let node = sel && sel.rangeCount ? sel.anchorNode : null;
+            if (node && node.nodeType !== 1) node = node.parentElement;
+            const block = node && node.closest && node.closest('h1,h2,h3,h4,h5,h6,p,blockquote,pre');
+            if (block && el && el.contains(block) && block.tagName.toLowerCase() === want) arg = 'p';
+        }
         try { document.execCommand(p.cmd, false, arg); } catch (e) {}
         "#,
     );
     let _ = eval.send(serde_json::json!({ "cmd": cmd, "val": val }));
 }
 
-pub async fn apply_html_highlights_in(query: &str, view: &str) {
+pub async fn apply_html_highlights_in(query: &str, view: &str, regex: bool, case_sensitive: bool) {
     let eval = document::eval(
         r#"
         const req = await dioxus.recv();
         const q = req.query || "";
         const view = req.view || "";
+        const regex = !!req.regex;
+        const caseSensitive = !!req.caseSensitive;
         const clear = (root) => {
             if (!root) return;
             root.querySelectorAll('mark.search-hl').forEach((m) => {
@@ -536,28 +1166,49 @@ pub async fn apply_html_highlights_in(query: &str, view: &str) {
         clear(preview);
         clear(wys);
         if (!q) return;
+        let re = null;
+        if (regex) {
+            try { re = new RegExp(q, caseSensitive ? "g" : "gi"); }
+            catch (e) { return; }
+        }
         const wrap = (root) => {
             if (!root) return;
             const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
             const nodes = [];
             while (walker.nextNode()) nodes.push(walker.currentNode);
-            const lowQ = q.toLowerCase();
+            const needle = caseSensitive ? q : q.toLowerCase();
             for (const node of nodes) {
                 const text = node.nodeValue || "";
-                const low = text.toLowerCase();
-                let idx = low.indexOf(lowQ);
-                if (idx < 0) continue;
                 const frag = document.createDocumentFragment();
                 let last = 0;
-                while (idx >= 0) {
-                    if (idx > last) frag.appendChild(document.createTextNode(text.slice(last, idx)));
+                let found = false;
+                const pushMark = (from, to) => {
+                    if (to <= from) return;
+                    found = true;
+                    if (from > last) frag.appendChild(document.createTextNode(text.slice(last, from)));
                     const mark = document.createElement('mark');
                     mark.className = 'search-hl';
-                    mark.textContent = text.slice(idx, idx + q.length);
+                    mark.textContent = text.slice(from, to);
                     frag.appendChild(mark);
-                    last = idx + q.length;
-                    idx = low.indexOf(lowQ, last);
+                    last = to;
+                };
+                if (re) {
+                    re.lastIndex = 0;
+                    let m;
+                    while ((m = re.exec(text))) {
+                        if (!m[0]) { re.lastIndex += 1; continue; }
+                        pushMark(m.index, m.index + m[0].length);
+                        if (m.index === re.lastIndex) re.lastIndex += 1;
+                    }
+                } else if (needle) {
+                    const hay = caseSensitive ? text : text.toLowerCase();
+                    let idx = hay.indexOf(needle);
+                    while (idx >= 0) {
+                        pushMark(idx, idx + needle.length);
+                        idx = hay.indexOf(needle, idx + Math.max(needle.length, 1));
+                    }
                 }
+                if (!found) continue;
                 if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
                 node.parentNode.replaceChild(frag, node);
             }
@@ -570,7 +1221,12 @@ pub async fn apply_html_highlights_in(query: &str, view: &str) {
         if (first) first.scrollIntoView({ block: "center", inline: "nearest" });
         "#,
     );
-    let _ = eval.send(serde_json::json!({ "query": query, "view": view }));
+    let _ = eval.send(serde_json::json!({
+        "query": query,
+        "view": view,
+        "regex": regex,
+        "caseSensitive": case_sensitive,
+    }));
 }
 
 pub async fn wysiwyg_html() -> Option<String> {
@@ -589,7 +1245,12 @@ pub async fn set_wysiwyg_html(html: &str) {
         const html = await dioxus.recv();
         const el = document.querySelector('.wysiwyg-pane .md-body');
         if (!el) { dioxus.send(false); return; }
+        const wasEditable = el.getAttribute('contenteditable') !== 'false';
         el.innerHTML = html;
+        if (wasEditable) {
+            el.contentEditable = 'false';
+            el.contentEditable = 'true';
+        }
         try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
         const sel = window.getSelection();
         if (sel) {

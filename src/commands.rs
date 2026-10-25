@@ -47,6 +47,7 @@ pub enum Command {
     ClearSearch,
     ExportPdf,
     ExportHtml,
+    Print,
     SetTheme(Theme),
     SetLanguage(Lang),
     JumpTo { line: usize, byte: usize, title: String },

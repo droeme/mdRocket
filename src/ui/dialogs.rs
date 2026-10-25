@@ -16,7 +16,7 @@ pub enum Dialog {
     FileGone { id: crate::state::document::TabId, path: std::path::PathBuf },
     Notice { title: String, body: String },
     RenameFs { path: std::path::PathBuf },
-    ContentWidth { limit: bool, px: u32 },
+    ContentWidth { limit: bool, px: u32, heading: String },
 }
 
 impl Dialog {
@@ -65,7 +65,7 @@ pub fn DialogHost(
     on_keep_gone: EventHandler<crate::state::document::TabId>,
     on_close_gone: EventHandler<crate::state::document::TabId>,
     on_rename_fs: EventHandler<(std::path::PathBuf, String)>,
-    on_content_width: EventHandler<(bool, u32)>,
+    on_content_width: EventHandler<(bool, u32, String)>,
 ) -> Element {
     // Only dismiss when the press started on the backdrop. Selecting text in an
     // input and releasing outside would otherwise fire click on the backdrop.
@@ -212,12 +212,13 @@ pub fn DialogHost(
                         }
                     }
                 },
-                Dialog::ContentWidth { limit, px } => {
+                Dialog::ContentWidth { limit, px, heading } => {
                     rsx! {
                         WidthPrompt {
                             lang,
                             limit,
                             px,
+                            heading: heading.clone(),
                             on_cancel: move |_| on_close.call(()),
                             on_ok: move |pair| on_content_width.call(pair),
                         }
@@ -574,11 +575,17 @@ fn WidthPrompt(
     lang: Lang,
     limit: bool,
     px: u32,
+    heading: String,
     on_cancel: EventHandler<()>,
-    on_ok: EventHandler<(bool, u32)>,
+    on_ok: EventHandler<(bool, u32, String)>,
 ) -> Element {
     let mut limited = use_signal(|| limit);
     let mut width = use_signal(|| px.to_string());
+    let theme_blue = "#7ec8e8".to_string();
+    let saved_custom = crate::config::heading_hex(&heading).is_some();
+    let initial = crate::config::heading_hex(&heading).unwrap_or_else(|| theme_blue.clone());
+    let mut custom = use_signal(|| saved_custom);
+    let mut color = use_signal(|| initial);
     rsx! {
         div {
             class: "modal",
@@ -605,13 +612,36 @@ fn WidthPrompt(
                     oninput: move |e| width.set(e.value()),
                 }
             }
+            label { class: "field",
+                span { "{t(lang, \"view.heading_color\")}" }
+                input {
+                    r#type: "color",
+                    value: "{color}",
+                    oninput: move |e| {
+                        custom.set(true);
+                        color.set(e.value());
+                    },
+                }
+            }
             div { class: "modal-actions",
+                button {
+                    onclick: move |_| {
+                        custom.set(false);
+                        color.set(theme_blue.clone());
+                    },
+                    "{t(lang, \"view.heading_reset\")}"
+                }
                 button { onclick: move |_| on_cancel.call(()), "{t(lang, \"dlg.cancel\")}" }
                 button {
                     class: "primary",
                     onclick: move |_| {
                         let n = width().parse::<u32>().unwrap_or(px).clamp(400, 4000);
-                        on_ok.call((limited(), n));
+                        let hex = if custom() {
+                            crate::config::heading_hex(&color()).unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        on_ok.call((limited(), n, hex));
                     },
                     "{t(lang, \"dlg.ok\")}"
                 }

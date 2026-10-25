@@ -60,6 +60,9 @@ pub struct AppConfig {
     pub content_width_limit: bool,
     #[serde(default = "default_content_width")]
     pub content_width_px: u32,
+    /// Empty keeps the theme blue. Otherwise `#rrggbb`.
+    #[serde(default)]
+    pub heading_color: String,
 }
 
 fn default_window_w() -> f64 {
@@ -97,7 +100,20 @@ impl Default for AppConfig {
             window_maximized: false,
             content_width_limit: false,
             content_width_px: default_content_width(),
+            heading_color: String::new(),
         }
+    }
+}
+
+pub fn heading_hex(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.len() == 7
+        && s.starts_with('#')
+        && s.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+    {
+        Some(s.to_ascii_lowercase())
+    } else {
+        None
     }
 }
 

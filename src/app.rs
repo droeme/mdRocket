@@ -1,6 +1,5 @@
 use crate::commands::{apply_format, Command, FormatAction};
 use crate::config::{self};
-use crate::export::html::standalone_html;
 use crate::fs::{self, search::SearchHit, tree::FsNode};
 use crate::i18n::{t, Lang};
 use crate::markdown::html_to_md::keep_source_if_view_roundtrip;
@@ -62,6 +61,8 @@ pub fn App() -> Element {
     let mut suppress_tab_sync = use_signal(|| false);
     let mut load_gen = use_signal(|| 0u32);
     let mut search_hl = use_signal(String::new);
+    let search_regex = use_signal(|| false);
+    let search_case = use_signal(|| false);
     let mut selected_chars = use_signal(|| 0usize);
     let mut tree_loading = use_signal(|| false);
     let mut wysiwyg_dirty = use_signal(|| false);
@@ -188,15 +189,23 @@ pub fn App() -> Element {
         }
     });
 
+    use_hook(|| {
+        spawn(async move {
+            ui::editor::install_doc_links().await;
+        });
+    });
+
     use_effect(move || {
         let q = search_hl();
+        let regex = search_regex();
+        let case_s = search_case();
         let view = workspace().view_mode;
         let kind = match view {
             ViewMode::Wysiwyg => "wysiwyg",
             ViewMode::Split => "",
         };
         spawn(async move {
-            ui::editor::apply_html_highlights_in(&q, kind).await;
+            ui::editor::apply_html_highlights_in(&q, kind, regex, case_s).await;
         });
     });
 
@@ -596,9 +605,14 @@ pub fn App() -> Element {
             .and_then(|d| d.base_dir())
             .or(workspace().root.as_deref())
             .map(|p| p.to_path_buf());
-        let md = editor_text();
-        let html = standalone_html(&md, &title, base.as_deref());
+        let heading = config().heading_color.clone();
+        let view = workspace().view_mode;
         spawn(async move {
+            if view == ViewMode::Wysiwyg {
+                flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+            }
+            let md = editor_text();
+            let html = crate::export::html::standalone_html_colored(&md, &title, base.as_deref(), &heading);
             let picked = if pdf {
                 fs::io::pick_export(&stem, "pdf", "PDF").await
             } else {
@@ -632,6 +646,9 @@ pub fn App() -> Element {
     };
 
     let mut dispatch = move |cmd: Command| {
+        if dialog().is_some() && editor_cmd_locked(&cmd) {
+            return;
+        }
         match cmd {
             Command::NewTab => {
                 flush_editor_to_tab();
@@ -845,75 +862,87 @@ pub fn App() -> Element {
                 if tabs().active_doc().is_some_and(|d| d.readonly) {
                     return;
                 }
-                if workspace().view_mode == ViewMode::Wysiwyg {
+                let view = workspace().view_mode;
+                let root = workspace().root.clone();
+                if view == ViewMode::Wysiwyg {
                     spawn(async move {
-                        ui::editor::wysiwyg_exec("undo", "").await;
+                        if ui::editor::wysiwyg_native_history("undo").await {
+                            wysiwyg_dirty.set(true);
+                            return;
+                        }
+                        if wysiwyg_dirty() {
+                            flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                        }
+                        step_doc_history(
+                            false,
+                            tabs,
+                            editor_text,
+                            view,
+                            root,
+                            applying_hist,
+                            wysiwyg_seed,
+                            wysiwyg_gen,
+                            wysiwyg_dirty,
+                            ignore_wysiwyg,
+                        );
                     });
                     return;
                 }
-                let text = tabs.with_mut(|t| {
-                    let d = t.active_doc_mut()?;
-                    if d.hist_idx <= 0 {
-                        return None;
-                    }
-                    d.hist_idx -= 1;
-                    let text = d.history.get(d.hist_idx as usize)?.clone();
-                    d.content.clone_from(&text);
-                    Some(text)
-                });
-                if let Some(text) = text {
-                    let prev = editor_text();
-                    apply_history_restore(
-                        text,
-                        prev,
-                        workspace().view_mode,
-                        &tabs(),
-                        workspace().root.as_deref(),
-                        applying_hist,
-                        editor_text,
-                        wysiwyg_seed,
-                        wysiwyg_gen,
-                        wysiwyg_dirty,
-                        ignore_wysiwyg,
-                    );
-                }
+                step_doc_history(
+                    false,
+                    tabs,
+                    editor_text,
+                    view,
+                    root,
+                    applying_hist,
+                    wysiwyg_seed,
+                    wysiwyg_gen,
+                    wysiwyg_dirty,
+                    ignore_wysiwyg,
+                );
             }
             Command::Redo => {
                 if tabs().active_doc().is_some_and(|d| d.readonly) {
                     return;
                 }
-                if workspace().view_mode == ViewMode::Wysiwyg {
+                let view = workspace().view_mode;
+                let root = workspace().root.clone();
+                if view == ViewMode::Wysiwyg {
                     spawn(async move {
-                        ui::editor::wysiwyg_exec("redo", "").await;
+                        if ui::editor::wysiwyg_native_history("redo").await {
+                            wysiwyg_dirty.set(true);
+                            return;
+                        }
+                        if wysiwyg_dirty() {
+                            flush_wysiwyg_to_tabs(editor_text, tabs, wysiwyg_dirty).await;
+                        }
+                        step_doc_history(
+                            true,
+                            tabs,
+                            editor_text,
+                            view,
+                            root,
+                            applying_hist,
+                            wysiwyg_seed,
+                            wysiwyg_gen,
+                            wysiwyg_dirty,
+                            ignore_wysiwyg,
+                        );
                     });
                     return;
                 }
-                let text = tabs.with_mut(|t| {
-                    let d = t.active_doc_mut()?;
-                    if (d.hist_idx + 1) >= d.history.len() as isize {
-                        return None;
-                    }
-                    d.hist_idx += 1;
-                    let text = d.history.get(d.hist_idx as usize)?.clone();
-                    d.content.clone_from(&text);
-                    Some(text)
-                });
-                if let Some(text) = text {
-                    let prev = editor_text();
-                    apply_history_restore(
-                        text,
-                        prev,
-                        workspace().view_mode,
-                        &tabs(),
-                        workspace().root.as_deref(),
-                        applying_hist,
-                        editor_text,
-                        wysiwyg_seed,
-                        wysiwyg_gen,
-                        wysiwyg_dirty,
-                        ignore_wysiwyg,
-                    );
-                }
+                step_doc_history(
+                    true,
+                    tabs,
+                    editor_text,
+                    view,
+                    root,
+                    applying_hist,
+                    wysiwyg_seed,
+                    wysiwyg_gen,
+                    wysiwyg_dirty,
+                    ignore_wysiwyg,
+                );
             }
             Command::InsertTable { rows, cols } => {
                 if tabs().active.is_none() {
@@ -995,8 +1024,18 @@ pub fn App() -> Element {
                 }
                 if view == ViewMode::Wysiwyg {
                     spawn(async move {
-                        let (cmd, val) = wysiwyg_cmd(&action);
-                        ui::editor::wysiwyg_exec(&cmd, &val).await;
+                        match &action {
+                            FormatAction::WrapInline { prefix: "`", .. } => {
+                                ui::editor::wysiwyg_toggle_code(false).await;
+                            }
+                            FormatAction::WrapBlock { .. } => {
+                                ui::editor::wysiwyg_toggle_code(true).await;
+                            }
+                            _ => {
+                                let (cmd, val) = wysiwyg_cmd(&action);
+                                ui::editor::wysiwyg_exec(&cmd, &val).await;
+                            }
+                        }
                     });
                     return;
                 }
@@ -1047,7 +1086,7 @@ pub fn App() -> Element {
                     w.sidebar_visible = true;
                 }
                 workspace.set(w);
-                search_hl.set(String::new());
+                paint_search(search_hl, search_regex, search_case, String::new(), false, false);
                 persist();
             }
             Command::SetViewMode(mode) => {
@@ -1075,18 +1114,18 @@ pub fn App() -> Element {
             Command::FindInFile => {
                 if find_open() {
                     find_open.set(false);
-                    search_hl.set(String::new());
+                    paint_search(search_hl, search_regex, search_case, String::new(), false, false);
                     return;
                 }
                 find_open.set(true);
-                search_hl.set(find_query());
+                paint_search(search_hl, search_regex, search_case, find_query(), false, false);
                 spawn(async move {
                     ui::editor::focus_find().await;
                 });
             }
             Command::FindReplaceInFile => {
                 find_open.set(true);
-                search_hl.set(find_query());
+                paint_search(search_hl, search_regex, search_case, find_query(), false, false);
             }
             Command::WorkspaceSearch => {
                 workspace.write().sidebar_mode = SidebarMode::Search;
@@ -1095,12 +1134,17 @@ pub fn App() -> Element {
             Command::ClearSearch => {
                 search_query.set(String::new());
                 search_hits.set(Vec::new());
-                search_hl.set(String::new());
+                paint_search(search_hl, search_regex, search_case, String::new(), false, false);
                 find_open.set(false);
                 find_query.set(String::new());
             }
             Command::ExportHtml => begin_export(false),
             Command::ExportPdf => begin_export(true),
+            Command::Print => {
+                spawn(async move {
+                    ui::editor::print_preview().await;
+                });
+            }
             Command::SetTheme(th) => {
                 config.write().theme = th;
                 persist();
@@ -1152,6 +1196,7 @@ pub fn App() -> Element {
                 dialog.set(Some(Dialog::ContentWidth {
                     limit: config().content_width_limit,
                     px: config().content_width_px,
+                    heading: config().heading_color.clone(),
                 }));
             }
             Command::ToggleReadOnly { id } => {
@@ -1316,17 +1361,22 @@ pub fn App() -> Element {
     } else {
         "none".into()
     };
-    let root_class = if readonly {
-        format!("app-root {} readonly", theme.css_class())
-    } else {
-        format!("app-root {}", theme.css_class())
-    };
+    let heading_css = crate::config::heading_hex(&config().heading_color)
+        .map(|hex| format!("--heading: {hex};"))
+        .unwrap_or_default();
+    let mut root_class = format!("app-root {}", theme.css_class());
+    if readonly {
+        root_class.push_str(" readonly");
+    }
+    if dialog().is_some() {
+        root_class.push_str(" modal-open");
+    }
 
     rsx! {
         div {
             class: "{root_class}",
             tabindex: "0",
-            style: "--sidebar-w: {sidebar_w}px; --split-pct: {split_pct}%; --content-max: {content_max}",
+            style: "--sidebar-w: {sidebar_w}px; --split-pct: {split_pct}%; --content-max: {content_max}; {heading_css}",
             onkeydown: move |e| {
                 if matches!(e.key(), Key::Escape) {
                     e.prevent_default();
@@ -1337,8 +1387,11 @@ pub fn App() -> Element {
                     }
                     if find_open() {
                         find_open.set(false);
-                        search_hl.set(String::new());
+                        paint_search(search_hl, search_regex, search_case, String::new(), false, false);
                     }
+                    return;
+                }
+                if dialog().is_some() {
                     return;
                 }
                 handle_key(&e, on_cmd, w.view_mode, readonly);
@@ -1396,7 +1449,7 @@ pub fn App() -> Element {
                         },
                         on_search: move |(q, case_s, regex, open_tabs, in_project): (String, bool, bool, bool, bool)| {
                             search_query.set(q.clone());
-                            search_hl.set(q.clone());
+                            paint_search(search_hl, search_regex, search_case, q.clone(), regex, case_s);
                             if in_project {
                                 if let Some(root) = workspace().root.clone() {
                                     match fs::search::search_workspace(&root, &q, case_s, regex, true, 500, 2000) {
@@ -1407,13 +1460,13 @@ pub fn App() -> Element {
                                     search_hits.set(Vec::new());
                                 }
                             } else if open_tabs {
-                                search_hits.set(search_open_tabs(&tabs(), &q, case_s));
+                                search_hits.set(search_open_tabs(&tabs(), &q, case_s, regex));
                             } else {
                                 let path = tabs()
                                     .active_doc()
                                     .and_then(|d| d.path.clone())
                                     .unwrap_or_else(|| PathBuf::from("(current)"));
-                                search_hits.set(hits_in_text(&path, &editor_text(), &q, case_s));
+                                search_hits.set(hits_in_text(&path, &editor_text(), &q, case_s, regex));
                             }
                         },
                         on_jump: move |(line, byte, title)| on_cmd(Command::JumpTo { line, byte, title }),
@@ -1447,12 +1500,12 @@ pub fn App() -> Element {
                             total: fs::search::find_in_text(&text, &find_query(), false).len(),
                             on_query: move |q: String| {
                                 find_query.set(q.clone());
-                                search_hl.set(q);
+                                paint_search(search_hl, search_regex, search_case, q, false, false);
                                 find_idx.set(0);
                             },
                             on_close: move |_| {
                                 find_open.set(false);
-                                search_hl.set(String::new());
+                                paint_search(search_hl, search_regex, search_case, String::new(), false, false);
                             },
                             on_next: move |_| {
                                 let hits = fs::search::find_in_text(&editor_text(), &find_query(), false);
@@ -1578,7 +1631,9 @@ pub fn App() -> Element {
                                     theme,
                                     lang,
                                     highlight: search_hl(),
-                                    readonly,
+                                    search_regex: search_regex(),
+                                    search_case: search_case(),
+                                    readonly: readonly || dialog().is_some(),
                                     on_cmd,
                                     on_cursor: move |(l, c, sel)| {
                                         cursor.set((l, c));
@@ -1626,9 +1681,9 @@ pub fn App() -> Element {
                                 key: "{wysiwyg_gen()}-{active_id():?}",
                                 html: wysiwyg_seed(),
                                 lang,
-                                readonly,
+                                readonly: readonly || dialog().is_some(),
                                 on_cmd,
-                                editable: !readonly,
+                                editable: !readonly && dialog().is_none(),
                                 on_drag_over: move |e: DragEvent| {
                                     let c = e.client_coordinates();
                                     spawn(async move {
@@ -1875,10 +1930,11 @@ pub fn App() -> Element {
                     persist();
                     publish_open_stamps(&tabs());
                 },
-                on_content_width: move |(limit, px): (bool, u32)| {
+                on_content_width: move |(limit, px, heading): (bool, u32, String)| {
                     dialog.set(None);
                     config.write().content_width_limit = limit;
                     config.write().content_width_px = px;
+                    config.write().heading_color = crate::config::heading_hex(&heading).unwrap_or_default();
                     persist();
                 },
             }
@@ -1992,8 +2048,9 @@ fn apply_find_replace(
     }
 }
 
-fn hits_in_text(path: &Path, text: &str, q: &str, case_s: bool) -> Vec<SearchHit> {
-    fs::search::find_in_text(text, q, case_s)
+fn hits_in_text(path: &Path, text: &str, q: &str, case_s: bool, regex: bool) -> Vec<SearchHit> {
+    fs::search::find_matches(text, q, case_s, regex)
+        .unwrap_or_default()
         .into_iter()
         .map(|(line, start, end)| SearchHit {
             path: path.to_path_buf(),
@@ -2012,16 +2069,92 @@ fn hits_in_text(path: &Path, text: &str, q: &str, case_s: bool) -> Vec<SearchHit
         .collect()
 }
 
-fn search_open_tabs(tabs: &TabSet, q: &str, case_s: bool) -> Vec<SearchHit> {
+fn search_open_tabs(tabs: &TabSet, q: &str, case_s: bool, regex: bool) -> Vec<SearchHit> {
     let mut hits = Vec::new();
     for d in &tabs.docs {
         let path = d
             .path
             .clone()
             .unwrap_or_else(|| PathBuf::from(d.title("untitled")));
-        hits.extend(hits_in_text(&path, &d.content, q, case_s));
+        hits.extend(hits_in_text(&path, &d.content, q, case_s, regex));
     }
     hits
+}
+
+fn paint_search(
+    mut hl: Signal<String>,
+    mut regex: Signal<bool>,
+    mut case_s: Signal<bool>,
+    q: String,
+    is_regex: bool,
+    is_case: bool,
+) {
+    regex.set(is_regex);
+    case_s.set(is_case);
+    hl.set(q);
+}
+
+fn editor_cmd_locked(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Cut
+            | Command::Paste
+            | Command::DeleteSelection
+            | Command::Format(_)
+            | Command::Duplicate
+            | Command::MoveLine { .. }
+            | Command::InsertTable { .. }
+            | Command::DeleteOutline { .. }
+            | Command::Undo
+            | Command::Redo
+    )
+}
+
+fn step_doc_history(
+    redo: bool,
+    mut tabs: Signal<TabSet>,
+    editor_text: Signal<String>,
+    view: ViewMode,
+    root: Option<PathBuf>,
+    applying_hist: Signal<bool>,
+    wysiwyg_seed: Signal<String>,
+    wysiwyg_gen: Signal<u32>,
+    wysiwyg_dirty: Signal<bool>,
+    ignore_wysiwyg: Signal<bool>,
+) {
+    let text = tabs.with_mut(|t| {
+        let d = t.active_doc_mut()?;
+        if redo {
+            if (d.hist_idx + 1) >= d.history.len() as isize {
+                return None;
+            }
+            d.hist_idx += 1;
+        } else if d.hist_idx <= 0 {
+            return None;
+        } else {
+            d.hist_idx -= 1;
+        }
+        let text = d.history.get(d.hist_idx as usize)?.clone();
+        d.content.clone_from(&text);
+        Some(text)
+    });
+    let Some(text) = text else {
+        return;
+    };
+    let prev = editor_text();
+    apply_history_restore(
+        text,
+        prev,
+        view,
+        &tabs(),
+        root.as_deref(),
+        applying_hist,
+        editor_text,
+        wysiwyg_seed,
+        wysiwyg_gen,
+        wysiwyg_dirty,
+        ignore_wysiwyg,
+    );
 }
 
 fn handle_editor_drop(
@@ -2512,6 +2645,7 @@ fn handle_key(
         ("w", true, false) => Some(Command::SetViewMode(ViewMode::Wysiwyg)),
         ("v", true, false) => Some(Command::SetViewMode(ViewMode::Split)),
         ("e", false, false) => Some(Command::ExportPdf),
+        ("p", false, false) => Some(Command::Print),
         ("w", false, false) => Some(Command::CloseTab {
             id: TabId(uuid::Uuid::nil()),
             force: false,
@@ -2632,6 +2766,7 @@ fn MenuBar(
                 div { class: "sep" }
                 {item("cmd.export_html", "", Command::ExportHtml)}
                 {item("cmd.export_pdf", "Ctrl+E", Command::ExportPdf)}
+                {item("cmd.print", "Ctrl+P", Command::Print)}
                 div { class: "sep" }
                 {item("cmd.close_tab", "Ctrl+W", Command::CloseTab { id: TabId(uuid::Uuid::nil()), force: false })}
                 {item("cmd.close_all", "", Command::CloseAll { force: false })}
