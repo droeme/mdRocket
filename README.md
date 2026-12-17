@@ -14,12 +14,20 @@ Rust + Dioxus 0.7, plattformübergreifend (Windows, macOS, Linux).
 
 `.txt`-Dateien können geöffnet und als Text gespeichert werden. `.md`/`.txt` per Doppelklick, Drag-and-Drop oder Datei öffnen in den Editor laden.
 
+## Oberfläche
+
+![Geteilte Ansicht mit Quelle, Vorschau und Dateibaum](docs/screenshots/geteilt.png)
+
+![WYSIWYG](docs/screenshots/wysiwyg.png)
+
+![Helles Design](docs/screenshots/hell.png)
+
 ## Bauen und starten
 
 Voraussetzung: Rust stable (1.85+), auf Windows WebView2 (meist vorinstalliert).
 
 ```powershell
-cd Markdown_Editor
+cd mdRocket
 cargo run
 ```
 
@@ -38,6 +46,10 @@ cargo test
 ```
 
 Die Dioxus-CLI (`dx`) ist optional. Sie wird für `cargo run` nicht benötigt.
+
+## Lizenz
+
+MIT. Der vollständige Text steht in [LICENSE](LICENSE).
 
 Windows kann unsignierte Programme beim ersten Start als unbekannt markieren. Eine vollständige SmartScreen-Freigabe braucht ein Authenticode-Zertifikat.
 

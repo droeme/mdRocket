@@ -250,7 +250,7 @@ pub fn DialogHost(
 #[component]
 fn info_icon_src() -> String {
     use base64::Engine;
-    const PNG: &[u8] = include_bytes!("../../Anforderungen/icon.png");
+    const PNG: &[u8] = include_bytes!("../../assets/branding/app-icon.png");
     format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(PNG)

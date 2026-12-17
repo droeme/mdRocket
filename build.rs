@@ -8,9 +8,9 @@ fn main() {
     println!("cargo:rerun-if-changed=assets");
     println!("cargo:rerun-if-changed=assets/branding/icon.ico");
     println!("cargo:rerun-if-changed=assets/branding/app.manifest");
-    println!("cargo:rerun-if-changed=Anforderungen/icon.png");
-    println!("cargo:rerun-if-changed=Anforderungen/dateiicon_md.png");
-    println!("cargo:rerun-if-changed=Anforderungen/dateiicon_txt.png");
+    println!("cargo:rerun-if-changed=assets/branding/app-icon.png");
+    println!("cargo:rerun-if-changed=assets/branding/file-md.png");
+    println!("cargo:rerun-if-changed=assets/branding/file-txt.png");
 
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     println!("cargo:rustc-env=BUILD_TIMESTAMP={stamp}");
@@ -22,8 +22,8 @@ fn main() {
 fn build_file_type_icons() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let md = manifest.join("Anforderungen/dateiicon_md.png");
-    let txt = manifest.join("Anforderungen/dateiicon_txt.png");
+    let md = manifest.join("assets/branding/file-md.png");
+    let txt = manifest.join("assets/branding/file-txt.png");
     if let Err(e) = png_to_multisize_ico(&md, &out.join("file-md.ico")) {
         println!("cargo:warning=file-md.ico not built: {e}");
     }
